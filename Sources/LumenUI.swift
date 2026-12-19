@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UserNotifications
+import WebKit
 
 // MARK: - Theme and accent
 
@@ -270,12 +271,10 @@ struct NativeTabBar: View {
         let active = tab.id == page.activeTab
         let override = settings.theme.isOverride
         VStack(spacing: 4) {
-            if tab.id == "me", let avatar = page.avatarURL {
-                AsyncImage(url: avatar) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.white.opacity(0.15)
-                }
+            if tab.id == "me", let avatar = page.avatarImage {
+                Image(uiImage: avatar)
+                    .resizable()
+                    .scaledToFill()
                 .frame(width: 27, height: 27)
                 .clipShape(override ? AnyShape(Rectangle()) : AnyShape(Circle()))
                 .overlay((override ? AnyShape(Rectangle()) : AnyShape(Circle()))
@@ -378,6 +377,8 @@ struct SettingsSheet: View {
     @EnvironmentObject var settings: LumenSettings
     @Environment(\.dismiss) private var dismiss
     @State private var status = UserDefaults.standard.string(forKey: "lumen.lastPoll") ?? "Not checked yet"
+    @State private var bgStatus = UserDefaults.standard.string(forKey: "lumen.lastBackgroundPoll")
+        ?? "Background: no check yet"
     @State private var warnings = ""
     @State private var checking = false
 
@@ -433,6 +434,9 @@ struct SettingsSheet: View {
 
                 Section {
                     Toggle("Block Meta tracking", isOn: $settings.blockTracking)
+                    NavigationLink("What Instagram sees") {
+                        ExposureView().environmentObject(settings)
+                    }
                 } header: {
                     Text("Privacy")
                 } footer: {
@@ -453,7 +457,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Notifications")
                 } footer: {
-                    Text([status, warnings].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+                    Text([status, bgStatus, warnings].filter { !$0.isEmpty }.joined(separator: "\n\n"))
                 }
             }
             .font(settings.theme.body(16))
@@ -735,8 +739,8 @@ struct ZoomViewer: View {
             .padding(.top, 8)
         }
         .task {
-            if let result = try? await URLSession.shared.data(from: url) {
-                image = UIImage(data: result.0)
+            if let data = await LumenNet.data(url) {
+                image = UIImage(data: data)
             }
         }
     }
@@ -809,5 +813,200 @@ struct ZoomableImage: UIViewRepresentable {
                 onDismiss()
             }
         }
+    }
+}
+
+// MARK: - Downloads with the pages' identity
+
+/// Network requests Lumen makes itself (your profile picture, saved reels,
+/// zoomed photos) carry the same identity as the Instagram pages, Safari on
+/// this iPhone, instead of announcing an app. Nothing is cached or kept.
+enum LumenNet {
+    /// Read from the pages once they load.
+    static var userAgent: String?
+    private static let session = URLSession(configuration: .ephemeral)
+
+    static func request(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        if let ua = userAgent { request.setValue(ua, forHTTPHeaderField: "User-Agent") }
+        request.setValue("https://www.instagram.com/", forHTTPHeaderField: "Referer")
+        return request
+    }
+
+    static func fetch(_ url: URL, completion: @escaping (Data?) -> Void) {
+        session.dataTask(with: request(url)) { data, _, _ in completion(data) }.resume()
+    }
+
+    static func data(_ url: URL) async -> Data? {
+        await withCheckedContinuation { continuation in
+            fetch(url) { continuation.resume(returning: $0) }
+        }
+    }
+
+    /// The file only exists while the completion runs.
+    static func download(_ url: URL, completion: @escaping (URL?) -> Void) {
+        session.downloadTask(with: request(url)) { tmp, _, _ in completion(tmp) }.resume()
+    }
+}
+
+// MARK: - Instant launch
+
+/// A picture of your home feed from last time, shown the moment Lumen opens
+/// while the live page loads behind it.
+enum LaunchSnapshot {
+    static var url: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("lumen-launch.jpg")
+    }
+
+    static func load() -> UIImage? {
+        UIImage(contentsOfFile: url.path)
+    }
+
+    static func save(_ image: UIImage) {
+        guard let data = image.jpegData(compressionQuality: 0.72) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+}
+
+struct LaunchSnapshotView: View {
+    let image: UIImage
+    @EnvironmentObject var settings: LumenSettings
+    @State private var running = false
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            settings.theme.background.ignoresSafeArea()
+            Image(uiImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+            // A thin line while the live page catches up.
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(settings.accent.color)
+                    .frame(width: geo.size.width * (running ? 0.9 : 0.12), height: 2)
+                    .shadow(color: settings.accent.color.opacity(0.8), radius: 6)
+                    .animation(.easeOut(duration: 3), value: running)
+            }
+            .frame(height: 2)
+        }
+        .onAppear { running = true }
+    }
+}
+
+// MARK: - What Instagram sees
+
+struct ExposureRow: Identifiable {
+    let id = UUID()
+    let name: String
+    let value: String
+    let note: String
+}
+
+/// Opens a blank page with the same identity and shield as Lumen's Instagram
+/// pages (nothing is loaded from the internet) and reads what any page could.
+final class ExposureCheck: NSObject, ObservableObject, WKNavigationDelegate {
+    @Published var rows: [ExposureRow] = []
+    @Published var done = false
+    private var webView: WKWebView?
+
+    private static let probe = #"""
+    (function () {
+      var r = [];
+      function add(k, v, n) { r.push([k, String(v), n || '']); }
+      add('Browser', navigator.userAgent, 'The same as Safari on this iPhone');
+      add('Languages', (navigator.languages || []).join(', '), 'Set by Lumen');
+      add('Processor cores', navigator.hardwareConcurrency, 'Set by Lumen');
+      add('Screen', screen.width + ' x ' + screen.height + ' at ' + devicePixelRatio + 'x', 'Shared by every iPhone of this model');
+      add('Time zone', Intl.DateTimeFormat().resolvedOptions().timeZone, 'Real, so message times stay right');
+      try {
+        var gl = document.createElement('canvas').getContext('webgl');
+        var ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+        add('Graphics', ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) + ' / ' + gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'Hidden', 'Generic, set by Lumen');
+      } catch (e) {}
+      try {
+        var c = document.createElement('canvas');
+        c.width = 240; c.height = 48;
+        var g = c.getContext('2d');
+        g.fillStyle = '#f60'; g.fillRect(0, 0, 120, 24);
+        g.fillStyle = '#069'; g.font = '18px Arial'; g.fillText('Lumen check 12345', 4, 30);
+        var s = c.toDataURL(), h = 0;
+        for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+        add('Canvas fingerprint', (h >>> 0).toString(16), 'Scrambled by Lumen, stays the same on this install');
+      } catch (e) {}
+      add('Battery', navigator.getBattery ? 'Fake level, set by Lumen' : 'Not available to pages', '');
+      return JSON.stringify(r);
+    })()
+    """#
+
+    func run() {
+        let config = WKWebViewConfiguration()
+        let version = UIDevice.current.systemVersion.split(separator: ".").prefix(2).joined(separator: ".")
+        config.applicationNameForUserAgent = "Version/\(version) Mobile/15E148 Safari/604.1"
+        if let url = Bundle.main.url(forResource: "shield", withExtension: "js"),
+           let source = try? String(contentsOf: url, encoding: .utf8) {
+            config.userContentController.addUserScript(
+                WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        web.navigationDelegate = self
+        webView = web
+        web.loadHTMLString("<!doctype html><html><head></head><body></body></html>",
+                           baseURL: URL(string: "https://www.instagram.com/"))
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript(Self.probe) { [weak self] result, _ in
+            guard let self = self else { return }
+            if let json = result as? String, let data = json.data(using: .utf8),
+               let list = try? JSONSerialization.jsonObject(with: data) as? [[String]] {
+                self.rows = list.compactMap { $0.count == 3 ? ExposureRow(name: $0[0], value: $0[1], note: $0[2]) : nil }
+            }
+            self.done = true
+            self.webView = nil
+        }
+    }
+}
+
+struct ExposureView: View {
+    @EnvironmentObject var settings: LumenSettings
+    @StateObject private var check = ExposureCheck()
+
+    var body: some View {
+        List {
+            Section {
+                if !check.done {
+                    HStack { Spacer(); ProgressView(); Spacer() }
+                }
+                ForEach(check.rows) { row in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.name)
+                            .font(settings.theme.body(13, .semibold))
+                            .foregroundStyle(Color.white.opacity(0.55))
+                        Text(row.value)
+                            .font(settings.theme.body(15))
+                            .textSelection(.enabled)
+                        if !row.note.isEmpty {
+                            Text(row.note)
+                                .font(settings.theme.body(12))
+                                .foregroundStyle(settings.accent.lightColor)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("What Instagram's page can read")
+            } footer: {
+                Text("No app can hide these: your IP address (your network), your Instagram account, and your iPhone model's screen size and iOS version.")
+            }
+        }
+        .font(settings.theme.body(16))
+        .scrollContentBackground(settings.theme.isOverride ? .hidden : .automatic)
+        .background(settings.theme.isOverride ? LumenTheme.override.background : Color.clear)
+        .navigationTitle(settings.theme.label("What Instagram sees"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { if !check.done && check.rows.isEmpty { check.run() } }
     }
 }
