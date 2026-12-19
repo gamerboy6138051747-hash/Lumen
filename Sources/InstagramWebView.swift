@@ -74,6 +74,23 @@ struct InstagramWebView: UIViewRepresentable {
         }
 
         private static let base = "https://www.instagram.com"
+
+        /// Override's Rajdhani for Instagram's own text. The page gets the font
+        /// as data (nothing is downloaded), so Instagram's page rules allow it.
+        private static let fontScript: String? = {
+            var parts: [String] = []
+            for (file, weight) in [("Rajdhani-Medium", "500"), ("Rajdhani-SemiBold", "600"), ("Rajdhani-Bold", "700")] {
+                guard let url = Bundle.main.url(forResource: file, withExtension: "ttf"),
+                      let data = try? Data(contentsOf: url) else { continue }
+                parts.append("['\(weight)','\(data.base64EncodedString())']")
+            }
+            guard !parts.isEmpty else { return nil }
+            return "(function () { try { [" + parts.joined(separator: ",") + "].forEach(function (f) {" +
+                " var b = atob(f[1]), u = new Uint8Array(b.length);" +
+                " for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);" +
+                " var face = new FontFace('LumenRaj', u.buffer, { weight: f[0] });" +
+                " document.fonts.add(face); face.load(); }); } catch (e) {} })();"
+        }()
         // Hosts that stay inside Lumen; any other link opens in Safari.
         private static let insideHosts = ["instagram.com", "cdninstagram.com", "facebook.com",
                                           "fbcdn.net", "fbsbx.com"]
@@ -157,12 +174,13 @@ struct InstagramWebView: UIViewRepresentable {
                 webView.frame = CGRect(x: 0, y: -top, width: bounds.width,
                                        height: bounds.height + top)
                 webView.allowsBackForwardNavigationGestures = false
-                for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
-                    let swipe = UISwipeGestureRecognizer(target: self, action: #selector(reelsSwipe(_:)))
-                    swipe.direction = direction
-                    swipe.delegate = self
-                    webView.addGestureRecognizer(swipe)
-                }
+            }
+            // Swipe sideways anywhere to move between tabs.
+            for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+                let swipe = UISwipeGestureRecognizer(target: self, action: #selector(tabSwipe(_:)))
+                swipe.direction = direction
+                swipe.delegate = self
+                webView.addGestureRecognizer(swipe)
             }
             do {
                 let refresh = UIRefreshControl()
@@ -229,7 +247,7 @@ struct InstagramWebView: UIViewRepresentable {
             page.barHidden = false
             if id == "reels", !UserDefaults.standard.bool(forKey: "lumen.reelsHint") {
                 UserDefaults.standard.set(true, forKey: "lumen.reelsHint")
-                page.showNotice("Swipe sideways to leave Reels")
+                page.showNotice("Swipe sideways to switch tabs")
             }
             // Glide between tabs: the new page slides in and fades up while a
             // snapshot of the old one drifts the other way and fades out.
@@ -248,7 +266,7 @@ struct InstagramWebView: UIViewRepresentable {
                 let shift: CGFloat = forward ? 28 : -28
                 webView.alpha = 0
                 webView.transform = CGAffineTransform(translationX: shift, y: 0)
-                UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.3,
+                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0.5,
                                options: [.allowUserInteraction, .beginFromCurrentState]) {
                     webView.alpha = 1
                     webView.transform = .identity
@@ -287,20 +305,34 @@ struct InstagramWebView: UIViewRepresentable {
             true
         }
 
-        /// Swipe right on Reels to go to Explore, left to go to Messages
-        /// (not while Instagram's share or comment sheet is open).
-        @objc private func reelsSwipe(_ swipe: UISwipeGestureRecognizer) {
-            guard activeID == "reels", let reels = tabs["reels"] else { return }
+        /// Swipe right for the tab on the left, left for the tab on the right.
+        /// Swipes on photo carousels, sideways lists, open sheets, chats and
+        /// the screen edges (back) are left to Instagram.
+        @objc private func tabSwipe(_ swipe: UISwipeGestureRecognizer) {
+            guard let web = swipe.view as? WKWebView, web === tabs[activeID] else { return }
+            let point = swipe.location(in: web)
+            if activeID != "reels" && (point.x < 30 || point.x > web.bounds.width - 30) { return }
             let toLeft = swipe.direction == .right
-            reels.evaluateJavaScript("!!document.querySelector('[role=\"dialog\"]')") { [weak self] open, _ in
-                guard let self = self, self.activeID == "reels", (open as? Bool) != true else { return }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                if toLeft {
-                    self.page.selectTab("explore", path: "/explore/")
-                } else {
-                    self.page.selectTab("dm", path: "/direct/inbox/")
-                }
+            let js = "window.__lumenCanSwipe ? window.__lumenCanSwipe(\(Int(point.x)), \(Int(point.y))) : true"
+            web.evaluateJavaScript(js) { [weak self] ok, _ in
+                guard let self = self, web === self.tabs[self.activeID], (ok as? Bool) != false else { return }
+                self.swipeTab(toLeft: toLeft)
             }
+        }
+
+        private func swipeTab(toLeft: Bool) {
+            var order = ["home"]
+            if !LumenSettings.shared.focus { order += ["explore", "reels"] }
+            order.append("dm")
+            if page.username != nil { order.append("me") }
+            guard let i = order.firstIndex(of: activeID) else { return }
+            let j = toLeft ? i - 1 : i + 1
+            guard order.indices.contains(j) else { return }
+            let id = order[j]
+            let paths = ["home": "/", "explore": "/explore/", "reels": "/reels/", "dm": "/direct/inbox/"]
+            let path = paths[id] ?? "/\(page.username ?? "")/"
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            page.selectTab(id, path: path)
         }
 
         @objc private func inboxChanged() {
@@ -356,6 +388,9 @@ struct InstagramWebView: UIViewRepresentable {
             controller.removeAllUserScripts()
             controller.addUserScript(WKUserScript(source: "window.__lumenConfig = \(configJSON(s));",
                                                   injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            if s.theme.isOverride, let fonts = Self.fontScript {
+                controller.addUserScript(WKUserScript(source: fonts, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
             for source in scriptSources {
                 controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             }
@@ -426,6 +461,15 @@ struct InstagramWebView: UIViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                 guard let self = self, self.page.loggedIn, self.tabs["dm"] == nil else { return }
                 _ = self.makeTab("dm", url: URL(string: Self.base + "/direct/inbox/")!)
+            }
+            // And Explore and your profile, so every tab opens instantly.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
+                guard let self = self, self.page.loggedIn, self.tabs["explore"] == nil, !LumenSettings.shared.focus else { return }
+                _ = self.makeTab("explore", url: URL(string: Self.base + "/explore/")!)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) { [weak self] in
+                guard let self = self, self.page.loggedIn, self.tabs["me"] == nil, let user = self.page.username else { return }
+                _ = self.makeTab("me", url: URL(string: Self.base + "/(user)/")!)
             }
         }
 
