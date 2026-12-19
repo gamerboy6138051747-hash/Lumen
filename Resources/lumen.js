@@ -293,6 +293,13 @@
     // No stray text cursor over the video (comment and share sheets keep theirs).
     'html.lumen-reels, html.lumen-reels * { caret-color: transparent; }',
     'html.lumen-reels [role="dialog"], html.lumen-reels [role="dialog"] * { caret-color: auto; }',
+    // Full-screen reels: Instagram's reel list and each reel stretch to the
+    // whole screen; tall videos fill it edge to edge.
+    'html.lumen-reels .lumen-igbar { display: none !important; }',
+    '.lumen-rs { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important;',
+    '  bottom: auto !important; height: var(--lumen-h) !important; max-height: none !important; z-index: 1; }',
+    '.lumen-fit-h { height: var(--lumen-h) !important; min-height: var(--lumen-h) !important; max-height: none !important; }',
+    'video.lumen-cover { object-fit: cover !important; }',
     'html.lumen-reels svg[aria-label] { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6)); }',
     'html.lumen-reels svg[aria-label="Unlike"], html.lumen-reels svg[aria-label="Unlike"] path,',
     '  html.lumen-reels svg[aria-label="Remove"], html.lumen-reels svg[aria-label="Remove"] path {',
@@ -551,11 +558,50 @@
     var on = /^\/reels?\//.test(location.pathname);
     root.classList.toggle('lumen-reels', on);
     if (!on) return;
+    fitReels();
     // Instagram leaves a hidden text box focused over the video; let it go.
     var ae = document.activeElement;
     if (ae && ae !== document.body && !ae.closest('[role="dialog"]') &&
         (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable)) {
       ae.blur();
+    }
+  }
+
+  // Stretch Instagram's reel list to the full screen, whatever its layout:
+  // find the list holding the reel on screen, pin it to the screen, and grow
+  // each reel frame that was sized to the old list height.
+  var fitOld = 0;
+  function fitReels() {
+    var H = window.innerHeight;
+    root.style.setProperty('--lumen-h', H + 'px');
+    var vids = document.querySelectorAll('video'), best = null, area = 0;
+    for (var i = 0; i < vids.length; i++) {
+      var r = vids[i].getBoundingClientRect();
+      var seen = Math.max(0, Math.min(r.bottom, H) - Math.max(r.top, 0)) * r.width;
+      if (seen > area) { area = seen; best = vids[i]; }
+      if (vids[i].videoWidth && vids[i].videoHeight / vids[i].videoWidth > 1.4) vids[i].classList.add('lumen-cover');
+    }
+    if (!best) return;
+    var sc = scrollParent(best);
+    var se = document.scrollingElement || root;
+    if (!sc || sc === se || sc === document.body || sc === root) return;
+    if (!sc.classList.contains('lumen-rs')) {
+      fitOld = sc.clientHeight;
+      if (!fitOld || Math.abs(fitOld - H) < 2) return;
+      var idx = Math.round(sc.scrollTop / fitOld);
+      sc.classList.add('lumen-rs');
+      growReels(sc);
+      sc.scrollTop = idx * H;
+    } else {
+      growReels(sc);
+    }
+  }
+  function growReels(sc) {
+    var vids = sc.querySelectorAll('video');
+    for (var i = 0; i < vids.length; i++) {
+      for (var n = vids[i].parentElement; n && n !== sc; n = n.parentElement) {
+        if (!n.classList.contains('lumen-fit-h') && Math.abs(n.offsetHeight - fitOld) <= 2) n.classList.add('lumen-fit-h');
+      }
     }
   }
 
