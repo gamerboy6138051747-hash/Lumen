@@ -300,6 +300,23 @@
     '  bottom: auto !important; height: var(--lumen-h) !important; max-height: none !important; z-index: 1; }',
     '.lumen-fit-h { height: var(--lumen-h) !important; min-height: var(--lumen-h) !important; max-height: none !important; }',
     'video.lumen-cover { object-fit: cover !important; }',
+    // Reel controls: auto-scroll and save at the top left, pause hint in the middle.
+    '#lumen-reelbar { position: fixed; top: calc(var(--lumen-top, 50px) + 6px); left: 14px; z-index: 2147483001; display: flex; gap: 10px; }',
+    '#lumen-reelbar button { -webkit-appearance: none; appearance: none; border: 0; margin: 0; padding: 0; width: 40px; height: 40px;',
+    '  border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; background: rgba(0, 0, 0, 0.32);',
+    '  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);',
+    '  transition: background-color .2s ease, transform .15s ease; }',
+    '#lumen-reelbar button:active { transform: scale(0.9); }',
+    '#lumen-reelbar svg { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)); }',
+    '#lumen-reelbar.auto-on button[data-k="auto"] { background: rgb(var(--lumen-accent)); }',
+    'html.lumen-override #lumen-reelbar button { border-radius: 0; border: 1px solid rgba(var(--lumen-accent), 0.6); }',
+    '#lumen-pausehint { position: fixed; left: 50%; top: 50%; width: 76px; height: 76px; margin: -38px 0 0 -38px; z-index: 2147483001;',
+    '  border-radius: 50%; background: rgba(0, 0, 0, 0.4); color: #fff; display: flex; align-items: center; justify-content: center;',
+    '  pointer-events: none; opacity: 0; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }',
+    'html.lumen-override #lumen-pausehint { border-radius: 0; border: 1px solid rgba(var(--lumen-accent), 0.6); }',
+    '#lumen-pausehint.on { animation: lumenHint .75s ease both; }',
+    '@keyframes lumenHint { 0% { opacity: 0; transform: scale(.8); } 20% { opacity: 1; transform: scale(1); }',
+    '  70% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1.05); } }',
     'html.lumen-reels svg[aria-label] { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6)); }',
     'html.lumen-reels svg[aria-label="Unlike"], html.lumen-reels svg[aria-label="Unlike"] path,',
     '  html.lumen-reels svg[aria-label="Remove"], html.lumen-reels svg[aria-label="Remove"] path {',
@@ -557,6 +574,7 @@
   function reelsPage() {
     var on = /^\/reels?\//.test(location.pathname);
     root.classList.toggle('lumen-reels', on);
+    reelControls(on);
     if (!on) return;
     fitReels();
     // Instagram leaves a hidden text box focused over the video; let it go.
@@ -604,6 +622,108 @@
       }
     }
   }
+
+  // Reel controls: auto-scroll and save buttons, hold to pause.
+  var reelBar = null, hint = null, autoOn = false, pausedVid = null;
+  try { autoOn = localStorage.getItem('lumen.auto') === '1'; } catch (e) {}
+  var SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">';
+  var AUTO_SVG = SVG + '<path d="M7 5l5 5 5-5"/><path d="M7 13l5 5 5-5"/></svg>';
+  var SAVE_SVG = SVG + '<path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M5 20h14"/></svg>';
+  var DONE_SVG = SVG + '<path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  var PAUSE_SVG = '<svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+  var PLAY_SVG = '<svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>';
+  function mainVideo() {
+    var vids = document.querySelectorAll('video'), H = window.innerHeight, best = null, area = 0;
+    for (var i = 0; i < vids.length; i++) {
+      var r = vids[i].getBoundingClientRect();
+      var seen = Math.max(0, Math.min(r.bottom, H) - Math.max(r.top, 0)) * Math.max(0, r.width);
+      if (seen > area) { area = seen; best = vids[i]; }
+    }
+    return best;
+  }
+  function reelControls(on) {
+    if (!on) { if (reelBar) reelBar.style.display = 'none'; return; }
+    if (!document.body) return;
+    if (!reelBar || !document.body.contains(reelBar)) {
+      reelBar = document.createElement('div');
+      reelBar.id = 'lumen-reelbar';
+      reelBar.innerHTML = '<button data-k="auto" aria-label="Auto-scroll">' + AUTO_SVG + '</button>' +
+        '<button data-k="save" aria-label="Save to Photos">' + SAVE_SVG + '</button>';
+      reelBar.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        var b = e.target.closest ? e.target.closest('button') : null;
+        if (!b) return;
+        post({ type: 'tap' });
+        if (b.getAttribute('data-k') === 'auto') setAuto(!autoOn); else saveReel(b);
+      }, true);
+      document.body.appendChild(reelBar);
+    }
+    reelBar.style.display = '';
+    reelBar.classList.toggle('auto-on', autoOn);
+  }
+  function setAuto(on) {
+    autoOn = on;
+    try { localStorage.setItem('lumen.auto', on ? '1' : '0'); } catch (e) {}
+    if (reelBar) reelBar.classList.toggle('auto-on', on);
+    window.__lumenToast(on ? 'Auto-scroll on' : 'Auto-scroll off');
+  }
+  function saveReel(b) {
+    var vid = mainVideo();
+    var src = vid ? (vid.currentSrc || vid.src || '') : '';
+    if (!/^https?:/.test(src)) { window.__lumenToast('This reel can\u2019t be saved'); return; }
+    post({ type: 'save', kind: 'video', url: src });
+    b.innerHTML = DONE_SVG;
+    setTimeout(function () { b.innerHTML = SAVE_SVG; }, 1400);
+  }
+  function flashState(paused) {
+    if (!document.body) return;
+    if (!hint || !document.body.contains(hint)) {
+      hint = document.createElement('div');
+      hint.id = 'lumen-pausehint';
+      document.body.appendChild(hint);
+    }
+    hint.innerHTML = paused ? PAUSE_SVG : PLAY_SVG;
+    hint.classList.remove('on');
+    void hint.offsetWidth;
+    hint.classList.add('on');
+  }
+  function togglePause() {
+    var vid = mainVideo();
+    if (!vid) return;
+    if (pausedVid === vid) {
+      pausedVid = null;
+      var p = vid.play();
+      if (p && p.catch) p.catch(function () {});
+      flashState(false);
+    } else {
+      pausedVid = vid;
+      vid.pause();
+      flashState(true);
+    }
+  }
+  // Keep a paused reel paused even if Instagram tries to start it again.
+  document.addEventListener('play', function (e) {
+    if (!pausedVid || e.target !== pausedVid) return;
+    if (mainVideo() === pausedVid) pausedVid.pause(); else pausedVid = null;
+  }, true);
+  // Auto-scroll: when the reel on screen reaches its end, move to the next.
+  var autoVid = null, autoT = 0, autoAt = 0;
+  setInterval(function () {
+    if (!active || !root.classList.contains('lumen-reels')) return;
+    var vid = mainVideo();
+    if (pausedVid && vid !== pausedVid) pausedVid = null;
+    if (!autoOn || !vid || vid.paused || Date.now() - autoAt < 1500) return;
+    if (vid !== autoVid) { autoVid = vid; autoT = vid.currentTime; return; }
+    var t = vid.currentTime, d = vid.duration;
+    var atEnd = vid.ended || (d && isFinite(d) && d > 1 && t >= d - 0.35) || t + 0.5 < autoT;
+    autoT = t;
+    if (!atEnd) return;
+    autoAt = Date.now();
+    autoVid = null;
+    var sc = document.querySelector('.lumen-rs') || scrollParent(vid);
+    sc.scrollBy({ top: sc.clientHeight || window.innerHeight, behavior: 'smooth' });
+  }, 250);
 
   // Instagram's top bar becomes frosted glass.
   function markTopbar() {
@@ -854,16 +974,17 @@
       post({ type: 'share', url: url });
       return;
     }
-    var el = mediaAt(startX, startY);
-    if (!el) return;
-    suppressUntil = Date.now() + 800;
-    if (el.tagName === 'VIDEO') {
-      var src = el.currentSrc || el.src || '';
-      if (/^https?:/.test(src)) post({ type: 'save', kind: 'video', url: src });
-      else window.__lumenToast('This video can\u2019t be saved here');
-    } else {
-      post({ type: 'save', kind: 'photo', url: bestFromSrcset(el) });
+    // Hold on a reel to pause or play it. (Saving is a button now.)
+    if (!root.classList.contains('lumen-reels')) return;
+    var tgt = document.elementFromPoint(startX, startY);
+    if (!tgt || !tgt.closest || tgt.closest('[role="dialog"], #lumen-reelbar')) return;
+    var hit = tgt.closest('a, button, [role="button"]');
+    if (hit) {
+      var hr = hit.getBoundingClientRect();
+      if (hr.width * hr.height < window.innerWidth * window.innerHeight * 0.3) return;
     }
+    suppressUntil = Date.now() + 800;
+    togglePause();
   }
 
   document.addEventListener('touchstart', function (e) {
@@ -889,7 +1010,7 @@
            (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable) &&
            !(target && ae.contains(target))) ? startY : null;
     cancelPress();
-    if (target && target.closest('#lumen-inboxbar, .lumen-dl')) return;
+    if (target && target.closest('#lumen-inboxbar, .lumen-dl, #lumen-reelbar')) return;
     pressTimer = setTimeout(longPress, 550);
   }, { passive: true, capture: true });
 
