@@ -7,7 +7,12 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Several Mac machine types at once; whichever is free first builds it.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,5 +45,5 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Lumen-ipa
+          name: Lumen-ipa-${{ matrix.os }}
           path: Lumen-unsigned.ipa
