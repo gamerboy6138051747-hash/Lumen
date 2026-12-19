@@ -140,13 +140,20 @@ struct InstagramWebView: UIViewRepresentable {
         }
 
         private func makeTab(_ id: String, url: URL) -> WKWebView {
-            let webView = WKWebView(frame: container?.bounds ?? .zero, configuration: config)
+            let bounds = container?.bounds ?? .zero
+            let webView: WKWebView = id == "reels"
+                ? FullBleedWebView(frame: bounds, configuration: config)
+                : WKWebView(frame: bounds, configuration: config)
             webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             style(webView)
 
             if id == "reels" {
-                // Leave room so the reel's caption and buttons clear the tab bar.
-                webView.frame.size.height -= 14
+                // Reels run edge to edge under the status bar, like the real
+                // app, and end high enough that the caption and buttons clear
+                // the menu bar.
+                let top = container?.window?.safeAreaInsets.top ?? 0
+                webView.frame = CGRect(x: 0, y: -top, width: bounds.width,
+                                       height: bounds.height + top - 24)
             }
             do {
                 let refresh = UIRefreshControl()
@@ -670,4 +677,10 @@ struct InstagramWebView: UIViewRepresentable {
             }
         }
     }
+}
+
+/// The reels page fills the screen: it reports no safe area to Instagram's
+/// page, so the video runs up behind the status bar.
+final class FullBleedWebView: WKWebView {
+    override var safeAreaInsets: UIEdgeInsets { .zero }
 }
