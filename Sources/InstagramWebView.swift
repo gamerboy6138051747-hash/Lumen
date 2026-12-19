@@ -4,8 +4,7 @@ import Photos
 import UIKit
 
 /// Keeps one live Instagram page per tab (like the real app keeps each tab
-/// alive), so switching tabs is instant and keeps your place. A hidden page
-/// feeds reel data to the native reels player.
+/// alive), so switching tabs is instant and keeps your place.
 struct InstagramWebView: UIViewRepresentable {
     @ObservedObject var page: PageModel
     @ObservedObject var settings: LumenSettings
@@ -54,22 +53,20 @@ struct InstagramWebView: UIViewRepresentable {
         private var activeID = "home"
         private var ruleList: WKContentRuleList?
         private var didReportLoaded = false
+        // Tab swipe
         private var panStart: CGPoint = .zero
+        private var panAllowed = false
+        /// nil until the drag shows its direction: true = sideways, false = scrolling.
+        private var panSideways: Bool?
         /// Whether Instagram's comment or share sheet is open on Reels.
         private var reelsSheetOpen = false
         /// Status bar height above the full-screen reels page.
         private var reelsTop: CGFloat = 0
-        private var lastMoreReels = Date.distantPast
-        private var actQueue: [(code: String, kind: String, want: Bool)] = []
-        private var actBusy = false
+        // Background warm-up of the other tabs, one at a time.
+        private var preloadQueue: [String] = []
+        private var preloading: String?
         private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
         private let noticeFeedback = UINotificationFeedbackGenerator()
-
-        private lazy var actionWebView: WKWebView = {
-            let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
-            webView.navigationDelegate = self
-            return webView
-        }()
 
         private lazy var scriptSources: [String] = ["shield", "lumen"].compactMap { name in
             guard let url = Bundle.main.url(forResource: name, withExtension: "js") else { return nil }
@@ -94,9 +91,20 @@ struct InstagramWebView: UIViewRepresentable {
                 " var face = new FontFace('LumenRaj', u.buffer, { weight: f[0] });" +
                 " document.fonts.add(face); face.load(); }); } catch (e) {} })();"
         }()
+
         // Hosts that stay inside Lumen; any other link opens in Safari.
         private static let insideHosts = ["instagram.com", "cdninstagram.com", "facebook.com",
                                           "fbcdn.net", "fbsbx.com"]
+
+        private static func path(for id: String, user: String?) -> String {
+            switch id {
+            case "explore": return "/explore/"
+            case "reels": return "/reels/"
+            case "dm": return "/direct/inbox/"
+            case "me": return "/\(user ?? "")/"
+            default: return "/"
+            }
+        }
 
         init(page: PageModel) {
             self.page = page
@@ -121,18 +129,11 @@ struct InstagramWebView: UIViewRepresentable {
 
             page.onSelectTab = { [weak self] id, path in self?.select(id, path: path) }
             page.onOpen = { [weak self] url in self?.open(url) }
-            page.onInboxMore = { [weak self] in
-                self?.tabs["dm"]?.evaluateJavaScript("window.__lumenInboxMore && window.__lumenInboxMore()")
-            }
-            page.onSaveVideo = { [weak self] url in self?.save(url, isVideo: true) }
-            page.onShare = { [weak self] url in self?.presentShare(url) }
-            page.makeSheetWebView = { [weak self] in self?.makeSheetWebView() ?? WKWebView() }
+            page.onSnapshot = { [weak self] in self?.saveLaunchSnapshot() }
 
             NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
                                                    name: UIApplication.didReceiveMemoryWarningNotification,
                                                    object: nil)
-            NotificationCenter.default.addObserver(self, selector: #selector(inboxChanged),
-                                                   name: InboxStore.didChange, object: nil)
 
             applyBlocking(settings.blockTracking) { [weak self] in
                 guard let self = self else { return }
@@ -186,33 +187,24 @@ struct InstagramWebView: UIViewRepresentable {
             pan.delaysTouchesBegan = false
             pan.delaysTouchesEnded = false
             webView.addGestureRecognizer(pan)
-            do {
-                let refresh = UIRefreshControl()
-                refresh.tintColor = LumenSettings.shared.accent.uiColor
-                refresh.addTarget(self, action: #selector(pullToRefresh(_:)), for: .valueChanged)
-                webView.scrollView.refreshControl = refresh
-                refreshes[id] = refresh
-                // DM threads scroll inside the page; pulling down there should
-                // load older messages, not reload the tab.
-                observations.append(webView.observe(\.url, options: [.new]) { [weak self] view, _ in
-                    guard let self = self else { return }
-                    let path = view.url?.path ?? ""
-                    // Chats and reels scroll inside the page: no pull-to-refresh there.
-                    let inDMs = path.hasPrefix("/direct") || path.hasPrefix("/reel")
-                    view.scrollView.refreshControl = inDMs ? nil : self.refreshes[id]
-                    if id == "reels" { self.layoutReels() }
-                })
-                webView.isHidden = true
-                container?.addSubview(webView)
-            }
+
+            let refresh = UIRefreshControl()
+            refresh.tintColor = LumenSettings.shared.accent.uiColor
+            refresh.addTarget(self, action: #selector(pullToRefresh(_:)), for: .valueChanged)
+            webView.scrollView.refreshControl = refresh
+            refreshes[id] = refresh
+            observations.append(webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+                guard let self = self else { return }
+                let path = view.url?.path ?? ""
+                // Chats and reels scroll inside the page: no pull-to-refresh there.
+                let inside = path.hasPrefix("/direct") || path.hasPrefix("/reel")
+                view.scrollView.refreshControl = inside ? nil : self.refreshes[id]
+                if id == "reels" { self.layoutReels() }
+            })
+            webView.isHidden = true
+            container?.addSubview(webView)
             tabs[id] = webView
             webView.load(URLRequest(url: url))
-            return webView
-        }
-
-        private func makeSheetWebView() -> WKWebView {
-            let webView = WKWebView(frame: .zero, configuration: config)
-            style(webView)
             return webView
         }
 
@@ -263,7 +255,7 @@ struct InstagramWebView: UIViewRepresentable {
                 page.showNotice("Swipe sideways to switch tabs")
             }
             // Glide between tabs: the new page slides in and fades up while a
-            // snapshot of the old one drifts the other way and fades out.
+            // snapshot of the old one carries on the way it was going and fades.
             let old = previous != id ? tabs[previous] : nil
             let snap = old?.isHidden == false ? old?.snapshotView(afterScreenUpdates: false) : nil
             for (key, other) in tabs where key != id {
@@ -271,12 +263,18 @@ struct InstagramWebView: UIViewRepresentable {
             }
             webView.isHidden = false
             container?.bringSubviewToFront(webView)
+            let order = ["home", "explore", "reels", "dm", "me"]
+            let forward = (order.firstIndex(of: id) ?? 0) >= (order.firstIndex(of: previous) ?? 0)
             if let snap = snap, let old = old, let container = container {
-                snap.frame = old.frame
+                // Start from wherever the old page is (it may be mid-swipe).
+                let dragged = old.transform.tx
+                snap.bounds = old.bounds
+                snap.center = old.center
+                snap.transform = old.transform
+                old.transform = .identity
                 container.insertSubview(snap, belowSubview: webView)
-                let order = ["home", "explore", "reels", "dm", "me"]
-                let forward = (order.firstIndex(of: id) ?? 0) >= (order.firstIndex(of: previous) ?? 0)
                 let shift: CGFloat = forward ? 28 : -28
+                let exit: CGFloat = (forward ? -1 : 1) * (abs(dragged) + 24)
                 webView.alpha = 0
                 webView.transform = CGAffineTransform(translationX: shift, y: 0)
                 UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0.5,
@@ -284,11 +282,12 @@ struct InstagramWebView: UIViewRepresentable {
                     webView.alpha = 1
                     webView.transform = .identity
                     snap.alpha = 0
-                    snap.transform = CGAffineTransform(translationX: -shift * 0.5, y: 0).scaledBy(x: 0.985, y: 0.985)
+                    snap.transform = CGAffineTransform(translationX: exit, y: 0).scaledBy(x: 0.985, y: 0.985)
                 } completion: { _ in
                     snap.removeFromSuperview()
                 }
             } else {
+                old?.transform = .identity
                 webView.alpha = 1
                 webView.transform = .identity
             }
@@ -308,67 +307,87 @@ struct InstagramWebView: UIViewRepresentable {
             }
         }
 
-        /// Sends Lumen's pins, hidden chats and categories to the real inbox.
-        private func pushInbox() {
-            tabs["dm"]?.evaluateJavaScript("window.__lumenInboxState && window.__lumenInboxState(\(InboxStore.shared.stateJSON()))")
-        }
+        // MARK: Swiping between tabs
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
         }
 
-        /// Swipe right for the tab on the left, left for the tab on the right:
-        /// a sideways drag of ~60pt, or a quick ~30pt flick. Swipes that start
-        /// at the screen edge (back), on photo carousels, sideways lists or an
-        /// open sheet are left to Instagram.
+        /// The page follows your finger sideways; let go past ~60pt (or flick
+        /// ~30pt) and the next tab glides in, otherwise it springs back.
+        /// Swipes that start at the screen edge (back), on photo carousels,
+        /// sideways lists or an open sheet are left to Instagram.
         @objc private func tabPan(_ pan: UIPanGestureRecognizer) {
             guard let web = pan.view as? WKWebView, web === tabs[activeID] else { return }
+            let move = pan.translation(in: web)
+            let fullReels = activeID == "reels" && page.reelsFullScreen
             switch pan.state {
             case .began:
                 panStart = pan.location(in: web)
-            case .ended:
-                let move = pan.translation(in: web)
-                let speed = pan.velocity(in: web)
-                guard abs(move.x) > abs(move.y) * 1.6,
-                      abs(move.x) > 60 || (abs(move.x) > 30 && abs(speed.x) > 450) else { return }
-                let start = panStart
-                let toLeft = move.x > 0
-                if activeID == "reels" && page.reelsFullScreen {
-                    // Decided right here, without asking the busy reels page,
-                    // so a swipe never gets stuck there.
-                    if !reelsSheetOpen {
-                        swipeTab(toLeft: toLeft)
-                    } else if toLeft && start.x < 44 {
-                        // A way out of a share or comment sheet: swipe in from the left edge.
-                        web.evaluateJavaScript("window.__lumenCloseSheet && window.__lumenCloseSheet()")
+                panSideways = nil
+                panAllowed = false
+                if fullReels {
+                    // Decided right here, without asking the busy reels page.
+                    panAllowed = !reelsSheetOpen
+                } else if panStart.x >= 22 && panStart.x <= web.bounds.width - 22 {
+                    let js = "window.__lumenCanSwipe ? window.__lumenCanSwipe(\(Int(panStart.x)), \(Int(panStart.y))) : true"
+                    web.evaluateJavaScript(js) { [weak self] ok, _ in
+                        self?.panAllowed = (ok as? Bool) != false
                     }
+                }
+            case .changed:
+                if panSideways == nil, abs(move.x) + abs(move.y) > 12 {
+                    panSideways = abs(move.x) > abs(move.y) * 1.3
+                }
+                guard panSideways == true, panAllowed, neighbor(toLeft: move.x > 0) != nil else {
+                    if web.transform != .identity { settleBack(web) }
                     return
                 }
-                if start.x < 22 || start.x > web.bounds.width - 22 { return }
-                let js = "window.__lumenCanSwipe ? window.__lumenCanSwipe(\(Int(start.x)), \(Int(start.y))) : true"
-                web.evaluateJavaScript(js) { [weak self] ok, _ in
-                    guard let self = self, web === self.tabs[self.activeID], (ok as? Bool) != false else { return }
-                    self.swipeTab(toLeft: toLeft)
+                web.transform = CGAffineTransform(translationX: move.x * 0.45, y: 0)
+            case .ended:
+                let speed = pan.velocity(in: web)
+                let toLeft = move.x > 0
+                let far = abs(move.x) > 60 || (abs(move.x) > 30 && abs(speed.x) > 450)
+                if panSideways == true, panAllowed, far, swipeTab(toLeft: toLeft) { return }
+                settleBack(web)
+                if fullReels, reelsSheetOpen, toLeft, far, panStart.x < 44 {
+                    // A way out of a share or comment sheet: swipe in from the left edge.
+                    web.evaluateJavaScript("window.__lumenCloseSheet && window.__lumenCloseSheet()")
                 }
+            case .cancelled, .failed:
+                settleBack(web)
             default:
                 break
             }
         }
 
-        private func swipeTab(toLeft: Bool) {
+        private func settleBack(_ web: WKWebView) {
+            guard web.transform != .identity else { return }
+            UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.4,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                web.transform = .identity
+            }
+        }
+
+        private func neighbor(toLeft: Bool) -> (id: String, path: String)? {
             var order = ["home"]
             if !LumenSettings.shared.focus { order += ["explore", "reels"] }
             order.append("dm")
             if page.username != nil { order.append("me") }
-            guard let i = order.firstIndex(of: activeID) else { return }
+            guard let i = order.firstIndex(of: activeID) else { return nil }
             let j = toLeft ? i - 1 : i + 1
-            guard order.indices.contains(j) else { return }
+            guard order.indices.contains(j) else { return nil }
             let id = order[j]
-            let paths = ["home": "/", "explore": "/explore/", "reels": "/reels/", "dm": "/direct/inbox/"]
-            let path = paths[id] ?? "/\(page.username ?? "")/"
+            return (id, Self.path(for: id, user: page.username))
+        }
+
+        @discardableResult
+        private func swipeTab(toLeft: Bool) -> Bool {
+            guard let next = neighbor(toLeft: toLeft) else { return false }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            page.selectTab(id, path: path)
+            page.selectTab(next.id, path: next.path)
+            return true
         }
 
         /// Reels fill the screen (behind the clock, no menu bar) only while
@@ -393,21 +412,34 @@ struct InstagramWebView: UIViewRepresentable {
             }
         }
 
-        @objc private func inboxChanged() {
-            pushInbox()
+        // MARK: Warm-up, memory, refresh
+
+        /// Warms up the other tabs one at a time, each once the one before has
+        /// finished, so launch never has several pages loading at once.
+        private func startPreloading() {
+            preloadQueue = ["dm"] + (LumenSettings.shared.focus ? [] : ["explore"]) + ["me"]
+            preloadNext(after: 2.0)
         }
 
-        /// Opens a pinned chat that isn't in the loaded part of the list.
-        private func openPinned(_ title: String) {
-            guard let dm = tabs["dm"] else { return }
-            let path: String
-            if let id = InboxStore.shared.threadIDs[title] {
-                path = "/direct/t/\(id)/"
-            } else {
-                let name = title.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? title
-                path = "/direct/inbox/?lumen_open=\(name)"
+        private func preloadNext(after delay: Double) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self, self.page.loggedIn else { return }
+                while !self.preloadQueue.isEmpty {
+                    let id = self.preloadQueue.removeFirst()
+                    if self.tabs[id] != nil { continue }
+                    if id == "me" && self.page.username == nil { continue }
+                    guard let url = URL(string: Self.base + Self.path(for: id, user: self.page.username)) else { continue }
+                    self.preloading = id
+                    _ = self.makeTab(id, url: url)
+                    return
+                }
             }
-            if let url = URL(string: Self.base + path) { dm.load(URLRequest(url: url)) }
+        }
+
+        private func preloadDone(_ id: String) {
+            guard id == preloading else { return }
+            preloading = nil
+            preloadNext(after: 1.2)
         }
 
         @objc private func memoryWarning() {
@@ -423,6 +455,18 @@ struct InstagramWebView: UIViewRepresentable {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             (sender.superview?.superview as? WKWebView)?.reload()
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { sender.endRefreshing() }
+        }
+
+        /// A picture of the home feed, shown instantly next time Lumen opens
+        /// while the live page loads.
+        func saveLaunchSnapshot() {
+            guard activeID == "home", let home = tabs["home"], loaded.contains("home"), page.loggedIn else { return }
+            let shot = WKSnapshotConfiguration()
+            shot.afterScreenUpdates = false
+            home.takeSnapshot(with: shot) { image, _ in
+                guard let image = image else { return }
+                DispatchQueue.global(qos: .utility).async { LaunchSnapshot.save(image) }
+            }
         }
 
         // MARK: Scripts, settings and blocking
@@ -507,37 +551,28 @@ struct InstagramWebView: UIViewRepresentable {
             } else {
                 webView.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
             }
-            if id == "dm" { pushInbox() }
             if id == "reels" {
                 // Reel controls sit just below the status bar.
                 webView.evaluateJavaScript("document.documentElement.style.setProperty('--lumen-top', '\(Int(reelsTop))px')")
             }
+            ensureUserAgent(webView) {}
+            preloadDone(id)
             guard !didReportLoaded else { return }
             didReportLoaded = true
             page.pageLoaded = true
-            // Warm up Messages and Reels so the first switch to them is instant.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                guard let self = self, self.page.loggedIn, self.tabs["dm"] == nil else { return }
-                _ = self.makeTab("dm", url: URL(string: Self.base + "/direct/inbox/")!)
-            }
-            // And Explore and your profile, so every tab opens instantly.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
-                guard let self = self, self.page.loggedIn, self.tabs["explore"] == nil, !LumenSettings.shared.focus else { return }
-                _ = self.makeTab("explore", url: URL(string: Self.base + "/explore/")!)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) { [weak self] in
-                guard let self = self, self.page.loggedIn, self.tabs["me"] == nil, let user = self.page.username else { return }
-                _ = self.makeTab("me", url: URL(string: Self.base + "/(user)/")!)
-            }
+            startPreloading()
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            if let id = tabID(of: webView) { refreshes[id]?.endRefreshing() }
+            guard let id = tabID(of: webView) else { return }
+            refreshes[id]?.endRefreshing()
+            preloadDone(id)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             guard let id = tabID(of: webView) else { return }
             refreshes[id]?.endRefreshing()
+            preloadDone(id)
             let ns = error as NSError
             let offlineCodes = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
                                 NSURLErrorDataNotAllowed, NSURLErrorCannotFindHost, NSURLErrorTimedOut]
@@ -616,7 +651,10 @@ struct InstagramWebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
-            guard let body = message.body as? [String: Any],
+            // Only Instagram's own page (not anything embedded in it) can talk to Lumen.
+            guard message.frameInfo.isMainFrame,
+                  message.frameInfo.securityOrigin.host.hasSuffix("instagram.com"),
+                  let body = message.body as? [String: Any],
                   let type = body["type"] as? String else { return }
             let sender = message.webView
             switch type {
@@ -624,16 +662,6 @@ struct InstagramWebView: UIViewRepresentable {
                 if let sender = sender, sender === tabs[activeID] { tapFeedback.impactOccurred(intensity: 0.6) }
             case "chrome":
                 updateChrome(body, from: sender)
-            case "inbox":
-                guard let sender = sender, sender === tabs["dm"],
-                      let raw = body["items"] as? [[String: Any]] else { return }
-                page.inbox = raw.compactMap { d in
-                    guard let title = d["title"] as? String, !title.isEmpty else { return nil }
-                    return InboxThread(title: title,
-                                       preview: d["preview"] as? String ?? "",
-                                       avatar: (d["avatar"] as? String).flatMap { URL(string: $0) },
-                                       unread: d["unread"] as? Bool ?? false)
-                }
             case "scroll":
                 guard let sender = sender, sender === tabs[activeID] else { return }
                 let down = body["down"] as? Bool ?? false
@@ -642,29 +670,6 @@ struct InstagramWebView: UIViewRepresentable {
                 guard let sender = sender, sender === tabs["reels"] else { return }
                 reelsSheetOpen = body["open"] as? Bool ?? false
                 layoutReels()
-            case "inboxHello":
-                pushInbox()
-            case "inboxCategory":
-                page.categoryPrompt = body["title"] as? String ?? ""
-            case "categoryMenu":
-                page.categoryMenu = body["name"] as? String
-            case "inboxHideAll":
-                InboxStore.shared.hideAll = body["on"] as? Bool ?? false
-            case "openPinned":
-                if let title = body["title"] as? String { openPinned(title) }
-            case "rowMenu":
-                guard let title = body["title"] as? String else { return }
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                page.rowMenu = InboxThread(title: title, preview: "",
-                                           avatar: (body["avatar"] as? String).flatMap { URL(string: $0) },
-                                           unread: body["unread"] as? Bool ?? false)
-            case "thread":
-                guard let id = body["id"] as? String, let title = body["title"] as? String else { return }
-                InboxStore.shared.threadIDs[title] = id
-            case "reels":
-                guard let sender = sender, sender === tabs["reels"],
-                      let raw = body["items"] as? [[String: Any]] else { return }
-                page.addReels(raw.compactMap { Self.reel(from: $0) })
             case "zoom":
                 guard let link = body["url"] as? String, let url = URL(string: link) else { return }
                 UIImpactFeedbackGenerator(style: .soft).impactOccurred()
@@ -676,30 +681,10 @@ struct InstagramWebView: UIViewRepresentable {
             case "save":
                 guard let link = body["url"] as? String, let url = URL(string: link) else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                save(url, isVideo: (body["kind"] as? String) == "video")
+                save(url, isVideo: (body["kind"] as? String) == "video", via: sender)
             default:
                 break
             }
-        }
-
-        private static func reel(from d: [String: Any]) -> ReelItem? {
-            guard let code = d["code"] as? String,
-                  let link = d["video"] as? String,
-                  let video = URL(string: link) else { return nil }
-            return ReelItem(code: code,
-                            mediaID: d["id"] as? String ?? "",
-                            video: video,
-                            poster: (d["poster"] as? String).flatMap { URL(string: $0) },
-                            user: d["user"] as? String ?? "",
-                            avatar: (d["avatar"] as? String).flatMap { URL(string: $0) },
-                            verified: d["verified"] as? Bool ?? false,
-                            following: d["following"] as? Bool,
-                            caption: d["caption"] as? String ?? "",
-                            audio: d["audio"] as? String ?? "",
-                            likes: (d["likes"] as? NSNumber)?.intValue ?? 0,
-                            comments: (d["comments"] as? NSNumber)?.intValue ?? 0,
-                            liked: d["liked"] as? Bool ?? false,
-                            saved: d["saved"] as? Bool ?? false)
         }
 
         private func updateChrome(_ body: [String: Any], from sender: WKWebView?) {
@@ -711,6 +696,7 @@ struct InstagramWebView: UIViewRepresentable {
             }
             if let link = body["avatar"] as? String, let url = URL(string: link), page.avatarURL != url {
                 page.avatarURL = url
+                loadAvatar(url, via: sender)
             }
             if (body["dmFound"] as? Bool) == true {
                 let dm = (body["dm"] as? NSNumber)?.intValue ?? 0
@@ -725,38 +711,26 @@ struct InstagramWebView: UIViewRepresentable {
             if let path = body["path"] as? String, page.path != path { page.path = path }
         }
 
-        // MARK: Reel actions (like, save, follow) through Instagram's own buttons
+        // MARK: Downloads with the pages' own identity
 
-        private func queueAct(_ code: String, _ kind: String, _ want: Bool) {
-            actQueue.append((code: code, kind: kind, want: want))
-            runNextAct()
+        /// Downloads (your profile picture, saved reels) carry the same
+        /// identity as the pages, Safari on this iPhone, instead of an app's.
+        private func ensureUserAgent(_ web: WKWebView?, then: @escaping () -> Void) {
+            guard LumenNet.userAgent == nil, let web = web else { then(); return }
+            web.evaluateJavaScript("navigator.userAgent") { ua, _ in
+                if let ua = ua as? String, !ua.isEmpty { LumenNet.userAgent = ua }
+                then()
+            }
         }
 
-        private func runNextAct() {
-            guard !actBusy, !actQueue.isEmpty else { return }
-            actBusy = true
-            let job = actQueue.removeFirst()
-            // The quiet flag keeps this invisible page from playing sound.
-            actionWebView.load(URLRequest(url: URL(string: Self.base + "/reel/\(job.code)/?lumen_feeder=1")!))
-            tryAct(job, attempt: 0)
-        }
-
-        private func tryAct(_ job: (code: String, kind: String, want: Bool), attempt: Int) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                guard let self = self else { return }
-                let js = "window.__lumenAct ? window.__lumenAct('\(job.kind)', \(job.want)) : 'missing'"
-                self.actionWebView.evaluateJavaScript(js) { result, _ in
-                    let state = result as? String ?? "missing"
-                    if state == "missing" && attempt < 16 {
-                        self.tryAct(job, attempt: attempt + 1)
-                        return
+        private func loadAvatar(_ url: URL, via web: WKWebView) {
+            ensureUserAgent(web) { [weak self] in
+                LumenNet.fetch(url) { data in
+                    guard let data = data, let image = UIImage(data: data) else { return }
+                    DispatchQueue.main.async {
+                        guard let self = self, self.page.avatarURL == url else { return }
+                        self.page.avatarImage = image
                     }
-                    if state == "missing" {
-                        self.page.revertAct(job.code, kind: job.kind)
-                        self.page.showNotice("Couldn\u{2019}t reach Instagram")
-                    }
-                    self.actBusy = false
-                    self.runNextAct()
                 }
             }
         }
@@ -778,46 +752,55 @@ struct InstagramWebView: UIViewRepresentable {
             }
         }
 
-        private func save(_ url: URL, isVideo: Bool) {
+        private func save(_ url: URL, isVideo: Bool, via web: WKWebView?) {
             page.toast("Saving\u{2026}")
             PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
                 guard status == .authorized || status == .limited else {
                     self.finish(false, "Allow Photos access for Lumen in Settings")
                     return
                 }
-                URLSession.shared.downloadTask(with: url) { tmp, _, _ in
-                    guard let tmp = tmp else {
-                        self.finish(false, "Download failed")
-                        return
-                    }
-                    if isVideo {
-                        let file = FileManager.default.temporaryDirectory
-                            .appendingPathComponent(UUID().uuidString)
-                            .appendingPathExtension("mp4")
-                        do {
-                            try FileManager.default.moveItem(at: tmp, to: file)
-                        } catch {
-                            self.finish(false, "Download failed")
-                            return
-                        }
-                        PHPhotoLibrary.shared().performChanges({
-                            PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: file, options: nil)
-                        }) { ok, _ in
-                            try? FileManager.default.removeItem(at: file)
-                            self.finish(ok, ok ? "Saved to Photos" : "Could not save")
-                        }
-                    } else {
-                        guard let data = try? Data(contentsOf: tmp), let image = UIImage(data: data) else {
-                            self.finish(false, "Could not read image")
-                            return
-                        }
-                        PHPhotoLibrary.shared().performChanges({
-                            _ = PHAssetChangeRequest.creationRequestForAsset(from: image)
-                        }) { ok, _ in
-                            self.finish(ok, ok ? "Saved to Photos" : "Could not save")
+                DispatchQueue.main.async {
+                    self.ensureUserAgent(web) {
+                        LumenNet.download(url) { tmp in
+                            guard let tmp = tmp else {
+                                self.finish(false, "Download failed")
+                                return
+                            }
+                            self.store(tmp, isVideo: isVideo)
                         }
                     }
-                }.resume()
+                }
+            }
+        }
+
+        /// Runs inside the download's completion, while the file still exists.
+        private func store(_ tmp: URL, isVideo: Bool) {
+            if isVideo {
+                let file = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString)
+                    .appendingPathExtension("mp4")
+                do {
+                    try FileManager.default.moveItem(at: tmp, to: file)
+                } catch {
+                    finish(false, "Download failed")
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: file, options: nil)
+                }) { ok, _ in
+                    try? FileManager.default.removeItem(at: file)
+                    self.finish(ok, ok ? "Saved to Photos" : "Could not save")
+                }
+            } else {
+                guard let data = try? Data(contentsOf: tmp), let image = UIImage(data: data) else {
+                    finish(false, "Could not read image")
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    _ = PHAssetChangeRequest.creationRequestForAsset(from: image)
+                }) { ok, _ in
+                    self.finish(ok, ok ? "Saved to Photos" : "Could not save")
+                }
             }
         }
     }
