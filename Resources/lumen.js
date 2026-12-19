@@ -1,7 +1,7 @@
-// Lumen UI layer (v5), injected at document-start after window.__lumenConfig.
-// Theme, app-banner removal, native tab bar bridge, reels data for the
-// native player, focus mode, long-press save/share, pinch-to-zoom, DM
-// keyboard polish, haptics and a light page-load indicator.
+// Lumen UI layer (v6), injected at document-start after window.__lumenConfig.
+// Themes, app-banner removal, native tab bar bridge, reels data for the
+// native player, native inbox data, quiet helper pages, focus mode,
+// long-press save/share, pinch-to-zoom, DM keyboard polish and haptics.
 (function () {
   'use strict';
   if (!/(^|\.)instagram\.com$/.test(location.hostname)) return;
@@ -11,26 +11,38 @@
   var root = document.documentElement;
   var cfg = window.__lumenConfig || {};
   var active = true;
+  var query = location.search;
 
-  // The hidden page that feeds the native reels player.
-  var feeder = /[?&]lumen_feeder=1/.test(location.search);
-  try {
-    if (feeder) sessionStorage.setItem('__lumen_feeder', '1');
-    else feeder = sessionStorage.getItem('__lumen_feeder') === '1';
-  } catch (e) {}
+  // feeder: the hidden page that feeds the native reels player.
+  // quiet: helper pages (likes, share/comment sheets) that never play sound.
+  function flag(name, key) {
+    var on = new RegExp('[?&]' + name + '=1').test(query);
+    try {
+      if (on) sessionStorage.setItem(key, '1');
+      else on = sessionStorage.getItem(key) === '1';
+    } catch (e) {}
+    return on;
+  }
+  var feeder = flag('lumen_feeder', '__lumen_feeder');
+  var quiet = feeder || flag('lumen_quiet', '__lumen_quiet');
 
   function post(msg) {
     try { window.webkit.messageHandlers.lumen.postMessage(msg); } catch (e) {}
   }
+  function param(name) {
+    var m = new RegExp('[?&]' + name + '=([^&]*)').exec(query);
+    return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : null;
+  }
 
   // ---------------------------------------------------------------
-  // Settings from the native side (accent, focus, card feed).
+  // Settings from the native side (theme, accent, focus, card feed).
   // ---------------------------------------------------------------
   function applyConfig(c) {
     cfg = c || {};
     root.classList.add('lumen');
     root.classList.toggle('lumen-focus', !!cfg.focus);
     root.classList.toggle('lumen-cards', cfg.cards !== false);
+    root.classList.toggle('lumen-override', cfg.theme === 'override');
     root.style.setProperty('--lumen-accent', cfg.accent || '124, 107, 255');
     root.style.setProperty('--lumen-accent-2', cfg.accent2 || '167, 155, 255');
   }
@@ -52,9 +64,16 @@
     };
   }
 
+  // Helper pages never play anything themselves.
+  if (quiet) {
+    document.addEventListener('play', function (e) {
+      try { e.target.muted = true; e.target.pause(); } catch (x) {}
+    }, true);
+  }
+
   // ---------------------------------------------------------------
-  // Reels: read reel info (video link, creator, caption, counts) from
-  // the responses Instagram's own page receives, for the native player.
+  // Reels: read reel info from the responses Instagram's own page
+  // receives, for the native player.
   // ---------------------------------------------------------------
   var reelSeen = {};
   function reelFrom(m) {
@@ -63,6 +82,12 @@
     if (!pick || !pick.url) return null;
     var cands = (m.image_versions2 && m.image_versions2.candidates) || [];
     var user = m.user || m.owner || {};
+    var clips = m.clips_metadata || {};
+    var music = clips.music_info && clips.music_info.music_asset_info;
+    var sound = clips.original_sound_info;
+    var audio = music ? ((music.title || '') + (music.display_artist ? ' \u00b7 ' + music.display_artist : ''))
+                      : (sound && sound.original_audio_title) || (user.username ? 'Original audio \u00b7 ' + user.username : '');
+    var fs = user.friendship_status || {};
     return {
       code: m.code,
       id: String(m.pk || m.id || '').split('_')[0],
@@ -70,10 +95,14 @@
       poster: cands[0] ? cands[0].url : '',
       user: user.username || '',
       avatar: user.profile_pic_url || '',
+      verified: !!user.is_verified,
+      following: typeof fs.following === 'boolean' ? fs.following : null,
       caption: (m.caption && m.caption.text) || '',
+      audio: audio,
       likes: m.like_count || 0,
       comments: m.comment_count || 0,
-      liked: !!m.has_liked
+      liked: !!m.has_liked,
+      saved: !!m.has_viewer_saved
     };
   }
   function scanForReels(obj, out, depth) {
@@ -137,7 +166,6 @@
       }
       return xSend.apply(this, arguments);
     };
-    // Reels already in the first page load.
     document.addEventListener('DOMContentLoaded', function () {
       var scripts = document.querySelectorAll('script[type="application/json"]');
       for (var i = 0; i < scripts.length; i++) {
@@ -145,34 +173,64 @@
         if (t.indexOf('video_versions') !== -1) handleBody(t);
       }
     });
-    // The hidden page never plays anything itself.
-    document.addEventListener('play', function (e) {
-      try { e.target.muted = true; e.target.pause(); } catch (x) {}
-    }, true);
   }
-  // Ask Instagram for more reels by scrolling the hidden page to its end.
+  // Move the hidden reels page along a few reels, the way a person
+  // swiping would, so Instagram loads the next batch.
   window.__lumenReelMore = function () {
-    var v = document.querySelector('video');
-    var n = v ? v.parentElement : null;
+    var vids = document.querySelectorAll('video');
+    var n = vids.length ? vids[vids.length - 1].parentElement : null;
     while (n && n !== document.body) {
       var s = getComputedStyle(n);
       if (/(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 10) break;
       n = n.parentElement;
     }
     var target = (n && n !== document.body) ? n : (document.scrollingElement || root);
-    target.scrollTop = target.scrollHeight;
+    var steps = 0;
+    (function step() {
+      target.scrollBy(0, target.clientHeight || window.innerHeight);
+      if (++steps < 4) setTimeout(step, 350);
+    })();
   };
-  // Press Instagram's own like button on a post page.
-  window.__lumenLikeHere = function (want) {
-    var svgs = document.querySelectorAll('svg[aria-label="Like"], svg[aria-label="Unlike"]');
-    if (!svgs.length) return 'missing';
-    var first = svgs[0];
-    var isLiked = first.getAttribute('aria-label') === 'Unlike';
-    if (isLiked === !!want) return 'already';
-    var btn = first.closest('[role="button"], button') || first.parentElement;
-    btn.click();
+  // Press Instagram's own buttons on a post page: like, save, follow.
+  window.__lumenAct = function (kind, want) {
+    if (kind === 'follow') {
+      var all = document.querySelectorAll('button, [role="button"]');
+      var b = null;
+      for (var i = 0; i < all.length && !b; i++) {
+        if (/^(follow|following)$/i.test((all[i].textContent || '').trim())) b = all[i];
+      }
+      if (!b) return 'missing';
+      var following = /^following$/i.test(b.textContent.trim());
+      if (following === !!want) return 'already';
+      if (!want) return 'already';
+      b.click();
+      return 'done';
+    }
+    var pairs = { like: ['Like', 'Unlike'], save: ['Save', 'Remove'] };
+    var p = pairs[kind];
+    if (!p) return 'missing';
+    var svg = document.querySelector('svg[aria-label="' + p[0] + '"], svg[aria-label="' + p[1] + '"]');
+    if (!svg) return 'missing';
+    var on = svg.getAttribute('aria-label') === p[1];
+    if (on === !!want) return 'already';
+    (svg.closest('[role="button"], button') || svg.parentElement).click();
     return 'done';
   };
+  // Helper sheets: tap one of Instagram's buttons once the page is ready
+  // (for example "Share" opens Instagram's own send-to-friends sheet).
+  var autoTap = param('lumen_tap');
+  if (autoTap) {
+    var tapTries = 0;
+    (function tapLater() {
+      var svg = document.querySelector('svg[aria-label="' + autoTap + '"]') ||
+                document.querySelector('svg[aria-label^="' + autoTap + '"]');
+      if (svg) {
+        (svg.closest('[role="button"], button') || svg.parentElement).click();
+        return;
+      }
+      if (++tapTries < 30) setTimeout(tapLater, 400);
+    })();
+  }
 
   // ---------------------------------------------------------------
   // Theme
@@ -203,6 +261,25 @@
     'html.lumen-cards main article { border-radius: 18px !important; overflow: hidden !important;',
     '  margin: 10px 8px 14px !important; background: rgba(255, 255, 255, 0.035) !important;',
     '  border: 0.5px solid rgba(var(--lumen-accent), 0.16) !important; }',
+    // Override theme: charcoal, condensed type, bracketed cut-corner cards.
+    'html.lumen-override, html.lumen-override .__ig-dark-mode, html.lumen-override .__ig-light-mode {',
+    '  --ig-primary-background: 12, 14, 16 !important;',
+    '  --ig-secondary-background: 22, 25, 28 !important;',
+    '  --ig-elevated-background: 27, 30, 34 !important;',
+    '  --ig-highlight-background: 34, 38, 43 !important;',
+    '  --ig-banner-background: 22, 25, 28 !important;',
+    '  --ig-separator: 46, 52, 58 !important;',
+    '  --ig-elevated-separator: 46, 52, 58 !important;',
+    '  --ig-secondary-text: 150, 160, 168 !important;',
+    '}',
+    'html.lumen-override, html.lumen-override body { background: #0c0e10 !important; }',
+    'html.lumen-override body, html.lumen-override body *:not(svg):not(path) {',
+    '  font-family: "Avenir Next Condensed", -apple-system, sans-serif !important; font-stretch: condensed; }',
+    'html.lumen-override h1, html.lumen-override h2 { font-family: "DIN Condensed", "Avenir Next Condensed", sans-serif !important;',
+    '  text-transform: uppercase; letter-spacing: 0.04em; }',
+    'html.lumen-override.lumen-cards main article { border-radius: 0 !important; background: rgba(255, 255, 255, 0.025) !important;',
+    '  border: 1px solid rgba(var(--lumen-accent), 0.3) !important;',
+    '  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); }',
     '#lumen-progress { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 2147483647;',
     '  pointer-events: none; background: rgb(var(--lumen-accent)); box-shadow: 0 0 8px rgba(var(--lumen-accent), 0.8);',
     '  transform-origin: 0 50%; transform: scaleX(0); opacity: 0; }',
@@ -213,6 +290,8 @@
     '  background: rgba(20, 19, 28, 0.92); color: #fff; padding: 10px 16px; border-radius: 999px;',
     '  font: 600 14px ui-rounded, -apple-system, system-ui, sans-serif; white-space: nowrap;',
     '  border: 0.5px solid rgba(var(--lumen-accent), 0.45); -webkit-backdrop-filter: blur(16px); }',
+    'html.lumen-override #lumen-toast { border-radius: 0; background: rgba(18, 21, 24, 0.95);',
+    '  border: 1px solid rgba(var(--lumen-accent), 0.6); text-transform: uppercase; letter-spacing: 0.06em; }',
     '#lumen-toast.on { opacity: 1; transform: translate(-50%, 0); }'
   ].join('\n');
 
@@ -252,7 +331,7 @@
   };
 
   // Page-load indicator: a thin accent line while Instagram loads a page.
-  var prog = null, progRunning = false, sawMutation = false, progSettle = null, progCap = null;
+  var prog = null, progRunning = false, progSettle = null, progCap = null;
   function startProgress() {
     if (!document.body) return;
     if (!prog) { prog = document.createElement('div'); prog.id = 'lumen-progress'; }
@@ -261,7 +340,6 @@
     void prog.offsetWidth;
     prog.className = 'run';
     progRunning = true;
-    sawMutation = false;
     clearTimeout(progSettle);
     clearTimeout(progCap);
     progCap = setTimeout(finishProgress, 4000);
@@ -306,6 +384,13 @@
     }
     return best;
   }
+  function scrollParent(el) {
+    for (var n = el; n && n !== document.body; n = n.parentElement) {
+      var s = getComputedStyle(n);
+      if (/(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 10) return n;
+    }
+    return document.scrollingElement || root;
+  }
 
   // ---------------------------------------------------------------
   // "Use the app" / "Open app" banners and pop-ups
@@ -349,6 +434,84 @@
         root.style.removeProperty('overflow');
       }
     }
+  }
+
+  // ---------------------------------------------------------------
+  // Native inbox: read the chat list Instagram shows, open a chat by
+  // name, and report each chat's address once it opens.
+  // ---------------------------------------------------------------
+  var lastInbox = '';
+  function inboxRows() {
+    var rows = [];
+    var cands = document.querySelectorAll('[role="button"], [role="listitem"]');
+    for (var i = 0; i < cands.length; i++) {
+      var r = cands[i];
+      var img = r.querySelector('img');
+      if (!img) continue;
+      var ir = img.getBoundingClientRect();
+      if (ir.width < 36) continue;
+      var lines = (r.innerText || '').split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+      if (lines.length < 2 || lines[0].length > 60) continue;
+      if (/^(your note|notes?|messages|requests)$/i.test(lines[0])) continue;
+      rows.push({ el: r, img: img, lines: lines });
+    }
+    return rows;
+  }
+  function scrapeInbox() {
+    if (location.pathname.indexOf('/direct/inbox') !== 0) return;
+    var rows = inboxRows();
+    var items = [], seen = {};
+    for (var i = 0; i < rows.length; i++) {
+      var title = rows[i].lines[0];
+      if (seen[title]) continue;
+      seen[title] = 1;
+      var unread = false;
+      var spans = rows[i].el.querySelectorAll('span');
+      for (var s = 0; s < spans.length; s++) {
+        if ((spans[s].textContent || '').trim() === title) {
+          unread = parseInt(getComputedStyle(spans[s]).fontWeight, 10) >= 600;
+          break;
+        }
+      }
+      items.push({
+        title: title,
+        preview: rows[i].lines.slice(1).join(' ').replace(/\s+\u00b7\s+/g, ' \u00b7 '),
+        avatar: rows[i].img.currentSrc || rows[i].img.src,
+        unread: unread
+      });
+    }
+    var key = JSON.stringify(items);
+    if (items.length && key !== lastInbox) {
+      lastInbox = key;
+      post({ type: 'inbox', items: items });
+    }
+  }
+  window.__lumenInboxMore = function () {
+    var rows = inboxRows();
+    if (!rows.length) return;
+    var sp = scrollParent(rows[rows.length - 1].el);
+    sp.scrollTop = sp.scrollHeight;
+  };
+  var openTitle = param('lumen_open');
+  if (openTitle) {
+    try { sessionStorage.setItem('__lumen_open', openTitle); } catch (e) {}
+    var openTries = 0;
+    (function openLater() {
+      var rows = inboxRows();
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].lines[0] === openTitle) { rows[i].el.click(); return; }
+      }
+      if (++openTries < 40) setTimeout(openLater, 400);
+    })();
+  }
+  function reportThread() {
+    var m = /^\/direct\/t\/([^\/]+)\//.exec(location.pathname);
+    if (!m) return;
+    var title = null;
+    try { title = sessionStorage.getItem('__lumen_open'); } catch (e) {}
+    if (!title) return;
+    try { sessionStorage.removeItem('__lumen_open'); } catch (e) {}
+    post({ type: 'thread', id: m[1], title: title });
   }
 
   // ---------------------------------------------------------------
@@ -410,6 +573,8 @@
       for (var i = 0; i < vids.length; i++) { try { vids[i].pause(); } catch (e) {} }
     } else {
       reportChrome(true);
+      lastInbox = '';
+      scrapeInbox();
     }
   };
 
@@ -455,12 +620,12 @@
   history.pushState = function () {
     saveScroll();
     var out = pushState.apply(this, arguments);
-    if (active && !feeder) startProgress();
-    requestAnimationFrame(function () { routeCheck(false); });
+    if (active && !quiet) startProgress();
+    requestAnimationFrame(function () { routeCheck(false); reportThread(); });
     return out;
   };
   window.addEventListener('popstate', function () {
-    if (active && !feeder) startProgress();
+    if (active && !quiet) startProgress();
     requestAnimationFrame(function () { routeCheck(false); });
     restoreIfLost(location.pathname);
   });
@@ -487,7 +652,7 @@
     var p = location.pathname;
     if (p === lastPath && !force) return;
     lastPath = p;
-    if (!feeder && root.classList.contains('lumen-focus') && (p === '/reels/' || p.indexOf('/explore') === 0)) {
+    if (!quiet && root.classList.contains('lumen-focus') && (p === '/reels/' || p.indexOf('/explore') === 0)) {
       location.replace('/');
       return;
     }
@@ -587,12 +752,16 @@
   function tick() {
     try {
       ensureStyle();
-      if (!active || feeder) return;
+      reportThread();
+      if (feeder) return;
       fixViewport();
+      if (!active) return;
       hideAppPrompts();
+      if (quiet) return;
       markSuggested();
       routeCheck(false);
       reportChrome(false);
+      scrapeInbox();
     } catch (e) {}
   }
   function schedule() {
@@ -602,7 +771,6 @@
   }
   new MutationObserver(function () {
     if (progRunning) {
-      sawMutation = true;
       clearTimeout(progSettle);
       progSettle = setTimeout(finishProgress, 350);
     }
