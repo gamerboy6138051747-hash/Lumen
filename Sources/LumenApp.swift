@@ -310,7 +310,8 @@ struct ContentView: View {
                     .zIndex(0.5)
             }
 
-            if page.barVisible {
+            // Reels take the whole screen; the menu bar steps aside there.
+            if page.barVisible && page.activeTab != "reels" {
                 NativeTabBar()
                     .offset(y: page.barHidden ? 120 : 0)
                     .opacity(page.barHidden ? 0 : 1)
