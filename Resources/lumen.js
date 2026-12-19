@@ -1,7 +1,7 @@
-// Lumen UI layer (v6), injected at document-start after window.__lumenConfig.
-// Themes, app-banner removal, native tab bar bridge, reels data for the
-// native player, native inbox data, quiet helper pages, focus mode,
-// long-press save/share, pinch-to-zoom, DM keyboard polish and haptics.
+// Lumen UI layer, injected at document-start after window.__lumenConfig.
+// Themes, app-banner removal, native tab bar bridge, full-screen reels and
+// their controls, tab swipes, focus mode, long-press share, pinch-to-zoom,
+// DM keyboard polish and haptics.
 (function () {
   'use strict';
   if (!/(^|\.)instagram\.com$/.test(location.hostname)) return;
@@ -28,10 +28,6 @@
 
   function post(msg) {
     try { window.webkit.messageHandlers.lumen.postMessage(msg); } catch (e) {}
-  }
-  function param(name) {
-    var m = new RegExp('[?&]' + name + '=([^&]*)').exec(query);
-    return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : null;
   }
 
   // ---------------------------------------------------------------
@@ -72,171 +68,6 @@
   }
 
   // ---------------------------------------------------------------
-  // Reels: read reel info from the responses Instagram's own page
-  // receives, for the native player.
-  // ---------------------------------------------------------------
-  var reelSeen = {};
-  function reelFrom(m) {
-    var vv = m.video_versions.slice().sort(function (a, b) { return (b.width || 0) - (a.width || 0); });
-    var pick = vv.filter(function (v) { return (v.width || 0) <= 1080; })[0] || vv[0];
-    if (!pick || !pick.url) return null;
-    var cands = (m.image_versions2 && m.image_versions2.candidates) || [];
-    var user = m.user || m.owner || {};
-    var clips = m.clips_metadata || {};
-    var music = clips.music_info && clips.music_info.music_asset_info;
-    var sound = clips.original_sound_info;
-    var audio = music ? ((music.title || '') + (music.display_artist ? ' \u00b7 ' + music.display_artist : ''))
-                      : (sound && sound.original_audio_title) || (user.username ? 'Original audio \u00b7 ' + user.username : '');
-    var fs = user.friendship_status || {};
-    return {
-      code: m.code,
-      id: String(m.pk || m.id || '').split('_')[0],
-      video: pick.url,
-      poster: cands[0] ? cands[0].url : '',
-      user: user.username || '',
-      avatar: user.profile_pic_url || '',
-      verified: !!user.is_verified,
-      following: typeof fs.following === 'boolean' ? fs.following : null,
-      caption: (m.caption && m.caption.text) || '',
-      audio: audio,
-      likes: m.like_count || 0,
-      comments: m.comment_count || 0,
-      liked: !!m.has_liked,
-      saved: !!m.has_viewer_saved
-    };
-  }
-  function scanForReels(obj, out, depth) {
-    if (!obj || typeof obj !== 'object' || depth > 40) return;
-    if (Array.isArray(obj)) {
-      for (var i = 0; i < obj.length; i++) scanForReels(obj[i], out, depth + 1);
-      return;
-    }
-    if (typeof obj.code === 'string' && obj.video_versions && obj.video_versions.length) {
-      var item = reelFrom(obj);
-      if (item && !reelSeen[item.code]) { reelSeen[item.code] = 1; out.push(item); }
-      return;
-    }
-    for (var k in obj) {
-      if (Object.prototype.hasOwnProperty.call(obj, k)) {
-        var v = obj[k];
-        if (v && typeof v === 'object') scanForReels(v, out, depth + 1);
-      }
-    }
-  }
-  function handleBody(text) {
-    if (!text || text.indexOf('video_versions') === -1) return;
-    var chunks = text.replace(/^for \(;;\);/, '').split('\n');
-    var found = [];
-    for (var i = 0; i < chunks.length; i++) {
-      var c = chunks[i].trim();
-      if (!c) continue;
-      try { scanForReels(JSON.parse(c), found, 0); } catch (e) {}
-    }
-    if (found.length) post({ type: 'reels', items: found });
-  }
-  function isApiURL(u) {
-    u = String(u || '');
-    return /\/graphql|\/api\//.test(u) && !/fbcdn|\.mp4/.test(u);
-  }
-  if (feeder) {
-    var origFetch = window.fetch;
-    if (origFetch) {
-      window.fetch = function (input) {
-        var p = origFetch.apply(this, arguments);
-        var u = input && input.url ? input.url : input;
-        if (isApiURL(u)) {
-          p.then(function (res) {
-            try { res.clone().text().then(handleBody, function () {}); } catch (e) {}
-          }, function () {});
-        }
-        return p;
-      };
-    }
-    var xOpen = XMLHttpRequest.prototype.open;
-    var xSend = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.open = function (method, url) {
-      this.__lumenURL = url;
-      return xOpen.apply(this, arguments);
-    };
-    XMLHttpRequest.prototype.send = function () {
-      if (isApiURL(this.__lumenURL)) {
-        this.addEventListener('load', function () {
-          try { if (this.responseType === '' || this.responseType === 'text') handleBody(this.responseText); } catch (e) {}
-        });
-      }
-      return xSend.apply(this, arguments);
-    };
-    document.addEventListener('DOMContentLoaded', function () {
-      var scripts = document.querySelectorAll('script[type="application/json"]');
-      for (var i = 0; i < scripts.length; i++) {
-        var t = scripts[i].textContent || '';
-        if (t.indexOf('video_versions') !== -1) handleBody(t);
-      }
-    });
-  }
-  // The hidden reels page follows the reel you're watching, the way your
-  // own scrolling would, so Instagram keeps loading the next ones.
-  function reelScroller() {
-    var vids = document.querySelectorAll('video');
-    var n = vids.length ? vids[vids.length - 1].parentElement : null;
-    while (n && n !== document.body) {
-      var s = getComputedStyle(n);
-      if (/(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 10) return n;
-      n = n.parentElement;
-    }
-    return document.scrollingElement || root;
-  }
-  window.__lumenReelSync = function (i) {
-    var t = reelScroller();
-    var h = t.clientHeight || window.innerHeight;
-    t.scrollTop = Math.max(0, i) * h;
-  };
-  window.__lumenReelMore = function () {
-    var t = reelScroller();
-    t.scrollTop = t.scrollHeight;
-  };
-  // Press Instagram's own buttons on a post page: like, save, follow.
-  window.__lumenAct = function (kind, want) {
-    if (kind === 'follow') {
-      var all = document.querySelectorAll('button, [role="button"]');
-      var b = null;
-      for (var i = 0; i < all.length && !b; i++) {
-        if (/^(follow|following)$/i.test((all[i].textContent || '').trim())) b = all[i];
-      }
-      if (!b) return 'missing';
-      var following = /^following$/i.test(b.textContent.trim());
-      if (following === !!want) return 'already';
-      if (!want) return 'already';
-      b.click();
-      return 'done';
-    }
-    var pairs = { like: ['Like', 'Unlike'], save: ['Save', 'Remove'] };
-    var p = pairs[kind];
-    if (!p) return 'missing';
-    var svg = document.querySelector('svg[aria-label="' + p[0] + '"], svg[aria-label="' + p[1] + '"]');
-    if (!svg) return 'missing';
-    var on = svg.getAttribute('aria-label') === p[1];
-    if (on === !!want) return 'already';
-    (svg.closest('[role="button"], button') || svg.parentElement).click();
-    return 'done';
-  };
-  // Helper sheets: tap one of Instagram's buttons once the page is ready
-  // (for example "Share" opens Instagram's own send-to-friends sheet).
-  var autoTap = param('lumen_tap');
-  if (autoTap) {
-    var tapTries = 0;
-    (function tapLater() {
-      var svg = document.querySelector('svg[aria-label="' + autoTap + '"]') ||
-                document.querySelector('svg[aria-label^="' + autoTap + '"]');
-      if (svg) {
-        (svg.closest('[role="button"], button') || svg.parentElement).click();
-        return;
-      }
-      if (++tapTries < 30) setTimeout(tapLater, 400);
-    })();
-  }
-
-  // ---------------------------------------------------------------
   // Theme
   // ---------------------------------------------------------------
   var CSS = [
@@ -260,7 +91,6 @@
     '::-webkit-scrollbar { display: none; }',
     '.lumen-hide { display: none !important; }',
     '.lumen-igbar { opacity: 0 !important; pointer-events: none !important; }',
-    '.lumen-row-hidden { display: none !important; }',
     'html.lumen-focus a[href="/reels/"], html.lumen-focus a[href^="/explore"] { display: none !important; }',
     'html.lumen-focus .lumen-suggested { display: none !important; }',
     'html.lumen-cards main article { border-radius: 18px !important; overflow: hidden !important;',
@@ -490,88 +320,6 @@
       }
     }
   }
-
-  // ---------------------------------------------------------------
-  // Native inbox: read the chat list Instagram shows, open a chat by
-  // name, and report each chat's address once it opens.
-  // ---------------------------------------------------------------
-  var lastInbox = '';
-  function inboxRows() {
-    var rows = [];
-    var cands = document.querySelectorAll('[role="button"], [role="listitem"]');
-    for (var i = 0; i < cands.length; i++) {
-      var r = cands[i];
-      var img = r.querySelector('img');
-      if (!img) continue;
-      var ir = img.getBoundingClientRect();
-      if (ir.width < 36 && !r.closest('.lumen-row-hidden')) continue;
-      var lines = (r.innerText || '').split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
-      if (lines.length < 2 || lines[0].length > 60) continue;
-      if (/^(your note|notes?|messages|requests)$/i.test(lines[0])) continue;
-      rows.push({ el: r, img: img, lines: lines });
-    }
-    return rows;
-  }
-  function scrapeInbox() {
-    if (location.pathname.indexOf('/direct/inbox') !== 0) return;
-    var rows = inboxRows();
-    var items = [], seen = {};
-    for (var i = 0; i < rows.length; i++) {
-      var title = rows[i].lines[0];
-      if (seen[title]) continue;
-      seen[title] = 1;
-      var unread = false;
-      var spans = rows[i].el.querySelectorAll('span');
-      for (var s = 0; s < spans.length; s++) {
-        if ((spans[s].textContent || '').trim() === title) {
-          unread = parseInt(getComputedStyle(spans[s]).fontWeight, 10) >= 600;
-          break;
-        }
-      }
-      items.push({
-        title: title,
-        preview: rows[i].lines.slice(1).join(' ').replace(/\s+\u00b7\s+/g, ' \u00b7 '),
-        avatar: rows[i].img.currentSrc || rows[i].img.src,
-        unread: unread
-      });
-    }
-    var key = JSON.stringify(items);
-    if (items.length && key !== lastInbox) {
-      lastInbox = key;
-      post({ type: 'inbox', items: items });
-    }
-  }
-  function rowFor(el) {
-    if (!el || location.pathname.indexOf('/direct/inbox') !== 0) return null;
-    var rows = inboxRows();
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i].el === el || rows[i].el.contains(el)) return rows[i];
-    }
-    return null;
-  }
-  function isUnread(row) {
-    var spans = row.el.querySelectorAll('span');
-    for (var s = 0; s < spans.length; s++) {
-      if ((spans[s].textContent || '').trim() === row.lines[0]) {
-        return parseInt(getComputedStyle(spans[s]).fontWeight, 10) >= 600;
-      }
-    }
-    return false;
-  }
-  function itemOf(el, rows) {
-    var n = el;
-    while (n.parentElement && n.parentElement !== document.body) {
-      var p = n.parentElement, holdsOther = false;
-      for (var i = 0; i < rows.length && !holdsOther; i++) {
-        if (rows[i].el !== el && p.contains(rows[i].el)) holdsOther = true;
-      }
-      if (holdsOther) break;
-      n = p;
-    }
-    return n;
-  }
-  function applyInboxView() {}
-  window.__lumenInboxView = function () {};
 
   // Reels: Instagram's own reels page, in Lumen's style.
   function reelsPage() {
@@ -861,45 +609,6 @@
     }, 40);
   }
 
-  window.__lumenOpenRow = function (title) {
-    var rows = inboxRows();
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i].lines[0] === title) {
-        try { sessionStorage.setItem('__lumen_open', title); } catch (e) {}
-        rows[i].el.click();
-        return 'done';
-      }
-    }
-    return 'missing';
-  };
-  window.__lumenInboxMore = function () {
-    var rows = inboxRows();
-    if (!rows.length) return;
-    var sp = scrollParent(rows[rows.length - 1].el);
-    sp.scrollTop = sp.scrollHeight;
-  };
-  var openTitle = param('lumen_open');
-  if (openTitle) {
-    try { sessionStorage.setItem('__lumen_open', openTitle); } catch (e) {}
-    var openTries = 0;
-    (function openLater() {
-      var rows = inboxRows();
-      for (var i = 0; i < rows.length; i++) {
-        if (rows[i].lines[0] === openTitle) { rows[i].el.click(); return; }
-      }
-      if (++openTries < 40) setTimeout(openLater, 400);
-    })();
-  }
-  function reportThread() {
-    var m = /^\/direct\/t\/([^\/]+)\//.exec(location.pathname);
-    if (!m) return;
-    var title = null;
-    try { title = sessionStorage.getItem('__lumen_open'); } catch (e) {}
-    if (!title) return;
-    try { sessionStorage.removeItem('__lumen_open'); } catch (e) {}
-    post({ type: 'thread', id: m[1], title: title });
-  }
-
   // ---------------------------------------------------------------
   // Instagram's own bottom bar stays in the page (invisible) so its
   // links still work; the native tab bar replaces it.
@@ -959,8 +668,6 @@
       for (var i = 0; i < vids.length; i++) { try { vids[i].pause(); } catch (e) {} }
     } else {
       reportChrome(true);
-      lastInbox = '';
-      scrapeInbox();
       lastHeavy = 0;
       if (root.classList.contains('lumen-reels')) setTimeout(resumeReel, 60);
     }
@@ -1009,7 +716,7 @@
     saveScroll();
     var out = pushState.apply(this, arguments);
     if (active && !quiet) startProgress();
-    requestAnimationFrame(function () { routeCheck(false); reportThread(); pageEnter(); });
+    requestAnimationFrame(function () { routeCheck(false); pageEnter(); });
     return out;
   };
   window.addEventListener('popstate', function () {
@@ -1051,7 +758,7 @@
   // Touch: long-press to save media or share a post, pinch to zoom,
   // swipe down to dismiss the keyboard in DMs.
   // ---------------------------------------------------------------
-  var pressTimer = null, startX = 0, startY = 0, pressShare = null, pressRow = null, kbY = null;
+  var pressTimer = null, startX = 0, startY = 0, pressShare = null, kbY = null;
   var suppressUntil = 0, lastZoom = 0;
   function cancelPress() { clearTimeout(pressTimer); pressTimer = null; }
 
@@ -1084,7 +791,6 @@
     startY = e.touches[0].clientY;
     var target = e.target && e.target.closest ? e.target : null;
     pressShare = target ? target.closest('[aria-label^="Share"]') : null;
-    pressRow = target ? rowFor(target) : null;
     var ae = document.activeElement;
     kbY = (location.pathname.indexOf('/direct/') === 0 && ae &&
            (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable) &&
@@ -1116,8 +822,6 @@
   document.addEventListener('click', function (e) {
     if (!e.isTrusted || !e.target || !e.target.closest) return;
     if (e.target.closest('a[href]')) saveScroll();
-    var tappedRow = rowFor(e.target);
-    if (tappedRow) { try { sessionStorage.setItem('__lumen_open', tappedRow.lines[0]); } catch (x) {} }
     var t = e.target.closest('button, [role="button"], a, [role="link"], [role="tab"]');
     if (!t) return;
     var now = Date.now();
@@ -1137,7 +841,6 @@
   function tick() {
     try {
       ensureStyle();
-      reportThread();
       if (feeder) return;
       fixViewport();
       if (!active) return;
@@ -1147,7 +850,6 @@
       if (heavy) markSuggested();
       routeCheck(false);
       reportChrome(false);
-      scrapeInbox();
       reelsPage();
       if (heavy) markTopbar();
     } catch (e) {}
