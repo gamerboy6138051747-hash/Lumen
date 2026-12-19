@@ -18,7 +18,7 @@ enum LumenTheme: String, CaseIterable, Identifiable {
 
     /// Headings: rounded for Lumen, tall condensed caps for Override.
     func display(_ size: CGFloat) -> Font {
-        isOverride ? .custom("DINCondensed-Bold", size: size * 1.18) : .system(size: size, weight: .bold, design: .rounded)
+        isOverride ? .custom("Rajdhani-Bold", size: size * 1.16) : .system(size: size, weight: .bold, design: .rounded)
     }
 
     /// Body text: rounded for Lumen, condensed sans for Override.
@@ -26,12 +26,12 @@ enum LumenTheme: String, CaseIterable, Identifiable {
         guard isOverride else { return .system(size: size, weight: weight, design: .rounded) }
         let face: String
         switch weight {
-        case .bold, .heavy, .black: face = "AvenirNextCondensed-Bold"
-        case .semibold: face = "AvenirNextCondensed-DemiBold"
-        case .medium: face = "AvenirNextCondensed-Medium"
-        default: face = "AvenirNextCondensed-Regular"
+        case .bold, .heavy, .black: face = "Rajdhani-Bold"
+        case .semibold: face = "Rajdhani-SemiBold"
+        case .medium: face = "Rajdhani-SemiBold"
+        default: face = "Rajdhani-Medium"
         }
-        return .custom(face, size: size * 1.06)
+        return .custom(face, size: size * 1.12)
     }
 
     /// Override labels are caps with wide tracking.
@@ -262,7 +262,7 @@ struct NativeTabBar: View {
         }
         .padding(.horizontal, 16)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: settings.focus)
-        .animation(.spring(response: 0.38, dampingFraction: 0.78), value: page.activeTab)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: page.activeTab)
     }
 
     @ViewBuilder
@@ -561,7 +561,7 @@ struct OverrideSplash: View {
 
     private func logo(_ color: Color) -> some View {
         Text("LUMEN")
-            .font(.custom("DINCondensed-Bold", size: 66))
+            .font(.custom("Rajdhani-Bold", size: 66))
             .tracking(8)
             .foregroundStyle(color)
     }
@@ -580,7 +580,7 @@ struct OverrideSplash: View {
                     logo(Color.white)
                 }
                 Text(String(line.prefix(typed)) + (typed < line.count ? "_" : ""))
-                    .font(.custom("AvenirNextCondensed-Medium", size: 13))
+                    .font(.custom("Rajdhani-SemiBold", size: 13))
                     .tracking(3)
                     .foregroundStyle(Color.white.opacity(0.7))
                     .frame(height: 16)
@@ -669,7 +669,7 @@ struct TabLoader: View {
                         .rotationEffect(.degrees(spin ? 360 : 0))
                         .animation(.linear(duration: 1.1).repeatForever(autoreverses: false), value: spin)
                     Text("LOADING")
-                        .font(.custom("AvenirNextCondensed-Medium", size: 12))
+                        .font(.custom("Rajdhani-SemiBold", size: 12))
                         .tracking(3)
                         .foregroundStyle(Color.white.opacity(0.6))
                 }
