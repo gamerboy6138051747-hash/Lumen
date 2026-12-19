@@ -36,7 +36,12 @@ struct ReelsScreen: View {
     var body: some View {
         ZStack {
             settings.theme.background.ignoresSafeArea()
-            if page.reels.isEmpty {
+            if let web = page.webReelsView {
+                // Fallback when Instagram stopped feeding the native player:
+                // Instagram's own reels, right where you were.
+                ChatWebViewHost(webView: web)
+                    .padding(.bottom, 74)
+            } else if page.reels.isEmpty {
                 TabLoader()
             } else {
                 ReelsPager()
@@ -157,8 +162,7 @@ final class ReelsPagerController: UIPageViewController, UIPageViewControllerData
         guard completed, let now = current else { return }
         previousViewControllers.forEach { ($0 as? ReelPageController)?.pause() }
         now.play()
-        model.reelIndex = now.index
-        if now.index + 5 >= model.reels.count { model.moreReels() }
+        model.reelMoved(now.index)
     }
 }
 
