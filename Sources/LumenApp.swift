@@ -56,6 +56,9 @@ final class PageModel: ObservableObject {
     @Published var categoryMenu: String?
     /// The menu bar slides away while you scroll down a page.
     @Published var barHidden = false
+    /// True while the Reels tab is showing reels (full screen, no menu bar).
+    /// A profile or sound opened from Reels gets the menu bar back.
+    @Published var reelsFullScreen = true
 
     // Reels player
     @Published var reels: [ReelItem] = []
@@ -306,12 +309,14 @@ struct ContentView: View {
 
             if page.tabLoading && page.pageLoaded && !page.offline {
                 TabLoader()
+                    // Never block touches (or the swipe out of Reels) while loading.
+                    .allowsHitTesting(false)
                     .transition(.opacity)
                     .zIndex(0.5)
             }
 
             // Reels take the whole screen; the menu bar steps aside there.
-            if page.barVisible && page.activeTab != "reels" {
+            if page.barVisible && !(page.activeTab == "reels" && page.reelsFullScreen) {
                 NativeTabBar()
                     .offset(y: page.barHidden ? 120 : 0)
                     .opacity(page.barHidden ? 0 : 1)
