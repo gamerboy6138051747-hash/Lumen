@@ -210,11 +210,37 @@ struct InstagramWebView: UIViewRepresentable {
             } else {
                 page.path = fallbackPath
             }
+            page.barHidden = false
+            // Glide between tabs: the new page slides in and fades up while a
+            // snapshot of the old one drifts the other way and fades out.
+            let old = previous != id ? tabs[previous] : nil
+            let snap = old?.isHidden == false ? old?.snapshotView(afterScreenUpdates: false) : nil
             for (key, other) in tabs where key != id {
                 other.isHidden = true
             }
             webView.isHidden = false
             container?.bringSubviewToFront(webView)
+            if let snap = snap, let old = old, let container = container {
+                snap.frame = old.frame
+                container.insertSubview(snap, belowSubview: webView)
+                let order = ["home", "explore", "reels", "dm", "me"]
+                let forward = (order.firstIndex(of: id) ?? 0) >= (order.firstIndex(of: previous) ?? 0)
+                let shift: CGFloat = forward ? 28 : -28
+                webView.alpha = 0
+                webView.transform = CGAffineTransform(translationX: shift, y: 0)
+                UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.3,
+                               options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    webView.alpha = 1
+                    webView.transform = .identity
+                    snap.alpha = 0
+                    snap.transform = CGAffineTransform(translationX: -shift * 0.5, y: 0).scaledBy(x: 0.985, y: 0.985)
+                } completion: { _ in
+                    snap.removeFromSuperview()
+                }
+            } else {
+                webView.alpha = 1
+                webView.transform = .identity
+            }
             if previous != id, let old = tabs[previous] {
                 old.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
             }
@@ -461,6 +487,10 @@ struct InstagramWebView: UIViewRepresentable {
                                        avatar: (d["avatar"] as? String).flatMap { URL(string: $0) },
                                        unread: d["unread"] as? Bool ?? false)
                 }
+            case "scroll":
+                guard let sender = sender, sender === tabs[activeID] else { return }
+                let down = body["down"] as? Bool ?? false
+                if page.barHidden != down { page.barHidden = down }
             case "inboxHello":
                 pushInbox()
             case "inboxCategory":
