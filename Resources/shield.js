@@ -56,12 +56,16 @@
   const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
   CanvasRenderingContext2D.prototype.getImageData = function (x, y, w, h) {
     const img = origGetImageData.call(this, x, y, w, h);
+    // Fingerprinting reads small canvases; full-size photos (posting) are
+    // left untouched so uploads stay fast and pixel-exact.
+    if (w * h > 1000000) return img;
     try { return noiseImageData(img); } catch (e) { return img; }
   };
 
   // toDataURL / toBlob do NOT call getImageData internally — patch them too.
   function shieldCanvas(canvas) {
     try {
+      if (canvas.width * canvas.height > 1000000) return;
       const ctx = canvas.getContext('2d');
       if (!ctx || !canvas.width || !canvas.height) return;
       const img = origGetImageData.call(ctx, 0, 0, canvas.width, canvas.height);
