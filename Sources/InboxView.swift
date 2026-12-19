@@ -19,11 +19,11 @@ final class InboxStore: ObservableObject {
     static let shared = InboxStore()
     private let store = UserDefaults.standard
 
-    @Published var pinned: [String] { didSet { store.set(pinned, forKey: "lumen.inbox.pinned") } }
-    @Published var hidden: [String] { didSet { store.set(hidden, forKey: "lumen.inbox.hidden") } }
-    @Published var categories: [String] { didSet { store.set(categories, forKey: "lumen.inbox.categories") } }
-    @Published var assignment: [String: String] { didSet { store.set(assignment, forKey: "lumen.inbox.assignment") } }
-    @Published var hideAll: Bool { didSet { store.set(hideAll, forKey: "lumen.inbox.hideAll") } }
+    @Published var pinned: [String] { didSet { store.set(pinned, forKey: "lumen.inbox.pinned"); changed() } }
+    @Published var hidden: [String] { didSet { store.set(hidden, forKey: "lumen.inbox.hidden"); changed() } }
+    @Published var categories: [String] { didSet { store.set(categories, forKey: "lumen.inbox.categories"); changed() } }
+    @Published var assignment: [String: String] { didSet { store.set(assignment, forKey: "lumen.inbox.assignment"); changed() } }
+    @Published var hideAll: Bool { didSet { store.set(hideAll, forKey: "lumen.inbox.hideAll"); changed() } }
     /// Chat name -> Instagram's chat address, learned the first time a chat opens.
     var threadIDs: [String: String] { didSet { store.set(threadIDs, forKey: "lumen.inbox.ids") } }
 
@@ -35,6 +35,21 @@ final class InboxStore: ObservableObject {
         assignment = d.dictionary(forKey: "lumen.inbox.assignment") as? [String: String] ?? [:]
         hideAll = d.bool(forKey: "lumen.inbox.hideAll")
         threadIDs = d.dictionary(forKey: "lumen.inbox.ids") as? [String: String] ?? [:]
+    }
+
+    static let didChange = Notification.Name("lumen.inbox.changed")
+
+    private func changed() {
+        NotificationCenter.default.post(name: InboxStore.didChange, object: nil)
+    }
+
+    /// Pins, hidden chats and categories for the page's inbox extras.
+    func stateJSON() -> String {
+        let state: [String: Any] = ["pinned": pinned, "hidden": hidden, "categories": categories,
+                                    "assignment": assignment, "hideAll": hideAll]
+        guard let data = try? JSONSerialization.data(withJSONObject: state),
+              let json = String(data: data, encoding: .utf8) else { return "null" }
+        return json
     }
 
     func togglePin(_ title: String) {
@@ -592,158 +607,3 @@ struct ChatWebViewHost: UIViewRepresentable {
     }
 }
 
-
-// MARK: - Extras over Instagram's real inbox (v7)
-
-/// A small themed bar above the tab bar while the real inbox is open:
-/// filters, hide-all, and a row of pinned chats. Long-pressing a chat in
-/// the list opens Lumen's chat menu (pin, hide, categorise).
-struct InboxExtras: View {
-    @EnvironmentObject var page: PageModel
-    @EnvironmentObject var settings: LumenSettings
-    @ObservedObject private var store = InboxStore.shared
-    @State private var newCategory = ""
-
-    private var theme: LumenTheme { settings.theme }
-
-    var body: some View {
-        VStack(spacing: 8) {
-            if !store.pinned.isEmpty {
-                pinnedStrip
-            }
-            HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        chip("All", .all)
-                        chip("Unread", .unread)
-                        chip("Pinned", .pinned)
-                        ForEach(store.categories, id: \.self) { name in
-                            chip(name, .category(name))
-                                .contextMenu {
-                                    Button(role: .destructive) {
-                                        if page.inboxFilter == .category(name) { page.inboxFilter = .all }
-                                        store.removeCategory(name)
-                                    } label: {
-                                        Label("Delete category", systemImage: "trash")
-                                    }
-                                }
-                        }
-                        chip(store.hidden.isEmpty ? "Hidden" : "Hidden \(store.hidden.count)", .hidden)
-                        Button {
-                            page.categoryPrompt = ""
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(Color.white)
-                                .frame(width: 30, height: 30)
-                                .background((theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Capsule())).fill(Color.white.opacity(0.08)))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 2)
-                }
-                Button {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    withAnimation(.easeInOut(duration: 0.2)) { store.hideAll.toggle() }
-                } label: {
-                    Image(systemName: store.hideAll ? "eye" : "eye.slash")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(store.hideAll ? settings.accent.lightColor : Color.white)
-                        .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(8)
-        .themedPanel(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .padding(.horizontal, 12)
-        .onAppear { page.applyInboxFilter() }
-        .onChange(of: page.inboxFilter) { _ in page.applyInboxFilter() }
-        .onChange(of: store.pinned) { _ in page.applyInboxFilter() }
-        .onChange(of: store.hidden) { _ in page.applyInboxFilter() }
-        .onChange(of: store.assignment) { _ in page.applyInboxFilter() }
-    }
-
-    private var pinnedStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(store.pinned, id: \.self) { title in
-                    let thread = page.inbox.first { $0.title == title }
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        page.openRow(title)
-                    } label: {
-                        VStack(spacing: 3) {
-                            AsyncImage(url: thread?.avatar) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Color.white.opacity(0.12)
-                            }
-                            .frame(width: 40, height: 40)
-                            .clipShape(theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Circle()))
-                            .overlay((theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Circle()))
-                                .stroke(thread?.unread == true ? settings.accent.color : Color.white.opacity(0.25), lineWidth: 1.5))
-                            Text(theme.label(title.components(separatedBy: " ").first ?? title))
-                                .font(theme.body(10, .semibold))
-                                .foregroundStyle(Color.white.opacity(0.85))
-                                .lineLimit(1)
-                                .frame(maxWidth: 52)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 4)
-        }
-    }
-
-    private func chip(_ text: String, _ value: InboxFilter) -> some View {
-        let selected = page.inboxFilter == value
-        let shape = theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Capsule())
-        return Button {
-            UISelectionFeedbackGenerator().selectionChanged()
-            page.inboxFilter = value
-        } label: {
-            Text(theme.label(text))
-                .font(theme.body(12, .semibold))
-                .tracking(theme.isOverride ? 1.1 : 0)
-                .foregroundStyle(selected ? Color.black : Color.white)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
-                .background(shape.fill(selected ? settings.accent.lightColor : Color.white.opacity(0.08)))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// Covers the inbox while "hide all" is on.
-struct InboxMask: View {
-    @EnvironmentObject var settings: LumenSettings
-    @ObservedObject private var store = InboxStore.shared
-
-    var body: some View {
-        let theme = settings.theme
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: "eye.slash")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(Color.white.opacity(0.7))
-            Text(theme.isOverride ? "COMMS MASKED" : "Inbox hidden")
-                .font(theme.display(20))
-                .tracking(theme.isOverride ? 2 : 0)
-                .foregroundStyle(Color.white)
-            Text("Hold to reveal")
-                .font(theme.body(14))
-                .foregroundStyle(Color.white.opacity(0.5))
-            Spacer()
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.background)
-        .contentShape(Rectangle())
-        .onLongPressGesture(minimumDuration: 0.6) {
-            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-            withAnimation(.easeInOut(duration: 0.25)) { store.hideAll = false }
-        }
-    }
-}
