@@ -16,7 +16,11 @@ final class NotificationPoller {
 
     private let taskID = "com.lumenapp.igrefresh"
     private let inboxURL = "https://i.instagram.com/api/v1/direct_v2/inbox/?limit=5"
-    private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
+    private var userAgent: String {
+        // Saved by the web view after each page load, so it always matches Safari on this iPhone.
+        UserDefaults.standard.string(forKey: "lumenUserAgent")
+            ?? "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+    }
     // Instagram's own public web client id — required for the private API to answer.
     private let appID = "936619743392459"
 
