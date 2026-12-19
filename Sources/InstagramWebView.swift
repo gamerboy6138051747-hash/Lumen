@@ -200,6 +200,7 @@ struct InstagramWebView: UIViewRepresentable {
                     // Chats and reels scroll inside the page: no pull-to-refresh there.
                     let inDMs = path.hasPrefix("/direct") || path.hasPrefix("/reel")
                     view.scrollView.refreshControl = inDMs ? nil : self.refreshes[id]
+                    if id == "reels" { self.layoutReels() }
                 })
                 webView.isHidden = true
                 container?.addSubview(webView)
@@ -249,6 +250,14 @@ struct InstagramWebView: UIViewRepresentable {
                 page.path = fallbackPath
             }
             page.barHidden = false
+            if id == "reels" { layoutReels() }
+            if page.tabLoading {
+                // Never leave a tab stuck behind the loading screen.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                    guard let self = self, self.activeID == id else { return }
+                    self.page.tabLoading = false
+                }
+            }
             if id == "reels", !UserDefaults.standard.bool(forKey: "lumen.reelsHint") {
                 UserDefaults.standard.set(true, forKey: "lumen.reelsHint")
                 page.showNotice("Swipe sideways to switch tabs")
@@ -325,10 +334,15 @@ struct InstagramWebView: UIViewRepresentable {
                       abs(move.x) > 60 || (abs(move.x) > 30 && abs(speed.x) > 450) else { return }
                 let start = panStart
                 let toLeft = move.x > 0
-                if activeID == "reels" {
+                if activeID == "reels" && page.reelsFullScreen {
                     // Decided right here, without asking the busy reels page,
                     // so a swipe never gets stuck there.
-                    if !reelsSheetOpen { swipeTab(toLeft: toLeft) }
+                    if !reelsSheetOpen {
+                        swipeTab(toLeft: toLeft)
+                    } else if toLeft && start.x < 44 {
+                        // A way out of a share or comment sheet: swipe in from the left edge.
+                        web.evaluateJavaScript("window.__lumenCloseSheet && window.__lumenCloseSheet()")
+                    }
                     return
                 }
                 if start.x < 22 || start.x > web.bounds.width - 22 { return }
@@ -355,6 +369,28 @@ struct InstagramWebView: UIViewRepresentable {
             let path = paths[id] ?? "/\(page.username ?? "")/"
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             page.selectTab(id, path: path)
+        }
+
+        /// Reels fill the screen (behind the clock, no menu bar) only while
+        /// you're watching reels with no sheet open. A share or comment sheet,
+        /// or a profile or sound opened from Reels, gets the normal layout so
+        /// its close and back buttons are reachable.
+        private func layoutReels() {
+            guard let reels = tabs["reels"], let container = container else { return }
+            let path = reels.url?.path ?? "/reels/"
+            let onReels = path.hasPrefix("/reels") || path.hasPrefix("/reel/")
+            if page.reelsFullScreen != onReels { page.reelsFullScreen = onReels }
+            reels.allowsBackForwardNavigationGestures = !onReels
+            let top = (onReels && !reelsSheetOpen) ? reelsTop : 0
+            let target = CGRect(x: 0, y: -top, width: container.bounds.width, height: container.bounds.height + top)
+            guard reels.frame != target else { return }
+            guard reels.transform == .identity else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.layoutReels() }
+                return
+            }
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                reels.frame = target
+            }
         }
 
         @objc private func inboxChanged() {
@@ -605,6 +641,7 @@ struct InstagramWebView: UIViewRepresentable {
             case "sheet":
                 guard let sender = sender, sender === tabs["reels"] else { return }
                 reelsSheetOpen = body["open"] as? Bool ?? false
+                layoutReels()
             case "inboxHello":
                 pushInbox()
             case "inboxCategory":
