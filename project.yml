@@ -25,6 +25,7 @@ targets:
         CFBundleDisplayName: Lumen
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.lumenapp.igrefresh]
+        UIAppFonts: [Rajdhani-Medium.ttf, Rajdhani-SemiBold.ttf, Rajdhani-Bold.ttf]
         CFBundleURLTypes:
           - CFBundleURLName: com.lumenapp.ios
             CFBundleURLSchemes: [lumen]
@@ -33,7 +34,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lumenapp.ios
         INFOPLIST_KEY_CFBundleDisplayName: Lumen
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Lumen saves the photos and videos you long-press to your library."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Lumen saves the reels you choose to save to your library."
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Lumen lets you pick photos and videos to post or send."
         INFOPLIST_KEY_NSCameraUsageDescription: "Lumen uses the camera when you take a photo or video to post or send."
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Lumen uses the microphone for voice messages and videos."
