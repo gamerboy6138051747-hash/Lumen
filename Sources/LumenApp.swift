@@ -54,6 +54,8 @@ final class PageModel: ObservableObject {
     /// "" = new category from the inbox; a chat name = new category for that chat.
     @Published var categoryPrompt: String?
     @Published var categoryMenu: String?
+    /// The menu bar slides away while you scroll down a page.
+    @Published var barHidden = false
 
     // Reels player
     @Published var reels: [ReelItem] = []
@@ -310,6 +312,9 @@ struct ContentView: View {
 
             if page.barVisible {
                 NativeTabBar()
+                    .offset(y: page.barHidden ? 120 : 0)
+                    .opacity(page.barHidden ? 0 : 1)
+                    .animation(.spring(response: 0.45, dampingFraction: 0.86), value: page.barHidden)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(1)
             }
