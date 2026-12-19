@@ -1,0 +1,44 @@
+name: Build Lumen IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project Lumen.xcodeproj \
+            -scheme Lumen \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find build -type d -name "Lumen.app" -path "*Release-iphoneos*" | head -n 1)
+          echo "Found app at: $APP_PATH"
+          mkdir -p payload
+          cp -R "$APP_PATH" payload/
+          zip -qry Lumen-unsigned.ipa payload
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-ipa
+          path: Lumen-unsigned.ipa
