@@ -279,8 +279,8 @@
     '}',
     'html.lumen-override, html.lumen-override body { background: #0c0e10 !important; }',
     'html.lumen-override body, html.lumen-override body *:not(svg):not(path) {',
-    '  font-family: "Avenir Next Condensed", -apple-system, sans-serif !important; font-stretch: condensed; }',
-    'html.lumen-override h1, html.lumen-override h2 { font-family: "DIN Condensed", "Avenir Next Condensed", sans-serif !important;',
+    '  font-family: "LumenRaj", "Avenir Next Condensed", -apple-system, sans-serif !important; }',
+    'html.lumen-override h1, html.lumen-override h2 { font-family: "LumenRaj", "Avenir Next Condensed", sans-serif !important;',
     '  text-transform: uppercase; letter-spacing: 0.04em; }',
     'html.lumen-override.lumen-cards main article { border-radius: 0 !important; background: rgba(255, 255, 255, 0.025) !important;',
     '  border: 1px solid rgba(var(--lumen-accent), 0.3) !important;',
@@ -329,8 +329,8 @@
     '  backdrop-filter: blur(22px) saturate(1.7) !important; border-bottom: 0.5px solid rgba(255, 255, 255, 0.07) !important; }',
     'html.lumen-override .lumen-topbar { background: rgba(12, 14, 16, 0.7) !important;',
     '  border-bottom: 1px solid rgba(var(--lumen-accent), 0.25) !important; }',
-    '@keyframes lumenIn { from { opacity: 0.2; } to { opacity: 1; } }',
-    '.lumen-enter { animation: lumenIn .3s cubic-bezier(.2, .8, .2, 1) both; }',
+    '@keyframes lumenIn { from { opacity: 0.45; } to { opacity: 1; } }',
+    '.lumen-enter { animation: lumenIn .18s ease-out both; }',
     'html, body { transition: background-color .3s ease; }',
     '#lumen-progress { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 2147483647;',
     '  pointer-events: none; background: rgb(var(--lumen-accent)); box-shadow: 0 0 8px rgba(var(--lumen-accent), 0.8);',
@@ -631,6 +631,29 @@
   var SAVE_SVG = SVG + '<path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M5 20h14"/></svg>';
   var DONE_SVG = SVG + '<path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   var PAUSE_SVG = '<svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+  var PAUSE_SMALL = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+  var PLAY_SMALL = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>';
+  function syncPauseIcon() {
+    var pb = reelBar && reelBar.querySelector('[data-k="pause"]');
+    var want = pausedVid ? 'play' : 'pause';
+    if (pb && pb.getAttribute('data-s') !== want) {
+      pb.setAttribute('data-s', want);
+      pb.innerHTML = want === 'play' ? PLAY_SMALL : PAUSE_SMALL;
+    }
+  }
+  function dialogOpen() {
+    var ds = document.querySelectorAll('[role="dialog"]');
+    for (var i = 0; i < ds.length; i++) {
+      if (ds[i].getClientRects().length && !ds[i].closest('.lumen-hide')) return true;
+    }
+    return false;
+  }
+  function resumeReel() {
+    var vid = mainVideo();
+    if (!vid || vid === pausedVid || !vid.paused) return;
+    var p = vid.play();
+    if (p && p.catch) p.catch(function () {});
+  }
   var PLAY_SVG = '<svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>';
   function mainVideo() {
     var vids = document.querySelectorAll('video'), H = window.innerHeight, best = null, area = 0;
@@ -648,14 +671,18 @@
       reelBar = document.createElement('div');
       reelBar.id = 'lumen-reelbar';
       reelBar.innerHTML = '<button data-k="auto" aria-label="Auto-scroll">' + AUTO_SVG + '</button>' +
-        '<button data-k="save" aria-label="Save to Photos">' + SAVE_SVG + '</button>';
+        '<button data-k="save" aria-label="Save to Photos">' + SAVE_SVG + '</button>' +
+        '<button data-k="pause" data-s="pause" aria-label="Pause">' + PAUSE_SMALL + '</button>';
       reelBar.addEventListener('click', function (e) {
         e.preventDefault();
         e.stopPropagation();
         var b = e.target.closest ? e.target.closest('button') : null;
         if (!b) return;
         post({ type: 'tap' });
-        if (b.getAttribute('data-k') === 'auto') setAuto(!autoOn); else saveReel(b);
+        var k = b.getAttribute('data-k');
+        if (k === 'auto') setAuto(!autoOn);
+        else if (k === 'pause') togglePause();
+        else saveReel(b);
       }, true);
       document.body.appendChild(reelBar);
     }
@@ -701,6 +728,7 @@
       vid.pause();
       flashState(true);
     }
+    syncPauseIcon();
   }
   // Keep a paused reel paused even if Instagram tries to start it again.
   document.addEventListener('play', function (e) {
@@ -708,11 +736,20 @@
     if (mainVideo() === pausedVid) pausedVid.pause(); else pausedVid = null;
   }, true);
   // Auto-scroll: when the reel on screen reaches its end, move to the next.
-  var autoVid = null, autoT = 0, autoAt = 0;
+  var autoVid = null, autoT = 0, autoAt = 0, stallAt = 0;
   setInterval(function () {
     if (!active || !root.classList.contains('lumen-reels')) return;
     var vid = mainVideo();
     if (pausedVid && vid !== pausedVid) pausedVid = null;
+    syncPauseIcon();
+    // Reels play on their own: restart one Instagram left paused (unless you
+    // paused it, or a comment or share sheet is open).
+    if (vid && vid.paused && vid !== pausedVid && document.visibilityState === 'visible' && !dialogOpen()) {
+      if (!stallAt) stallAt = Date.now();
+      else if (Date.now() - stallAt > 350) { stallAt = 0; resumeReel(); }
+    } else {
+      stallAt = 0;
+    }
     if (!autoOn || !vid || vid.paused || Date.now() - autoAt < 1500) return;
     if (vid !== autoVid) { autoVid = vid; autoT = vid.currentTime; return; }
     var t = vid.currentTime, d = vid.duration;
@@ -725,11 +762,29 @@
     sc.scrollBy({ top: sc.clientHeight || window.innerHeight, behavior: 'smooth' });
   }, 250);
 
+  // Lumen's tab swipe: only when the swipe isn't meant for Instagram
+  // (photo carousels, sideways lists, open sheets, typing, chats, stories).
+  window.__lumenCanSwipe = function (x, y) {
+    var p = location.pathname;
+    if (p.indexOf('/direct/t/') === 0 || p.indexOf('/stories/') === 0) return false;
+    if (dialogOpen()) return false;
+    var ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return false;
+    for (var n = document.elementFromPoint(x, y), d = 0; n && n !== document.body && d < 25; n = n.parentElement, d++) {
+      if (n.id === 'lumen-reelbar') return false;
+      if (n.tagName === 'ARTICLE' && n.querySelector('[aria-label="Next"], [aria-label="Go back"]')) return false;
+      var cs = getComputedStyle(n);
+      if (/(auto|scroll)/.test(cs.overflowX) && n.scrollWidth > n.clientWidth + 4) return false;
+    }
+    return true;
+  };
+
   // Instagram's top bar becomes frosted glass.
   function markTopbar() {
     var icons = document.querySelectorAll('svg[aria-label="Instagram"], svg[aria-label="Notifications"], ' +
       'svg[aria-label="New post"], svg[aria-label="Back"]');
     for (var i = 0; i < icons.length; i++) {
+      if (icons[i].closest('.lumen-topbar')) continue;
       var box = fixedAncestor(icons[i]);
       if (!box || box.classList.contains('lumen-topbar') || box.classList.contains('lumen-igbar')) continue;
       var r = box.getBoundingClientRect();
@@ -761,6 +816,7 @@
   // Each new page fades in softly.
   function pageEnter() {
     showBar();
+    lastHeavy = 0;
     scrollEl = null;
     if (quiet || feeder || location.pathname.indexOf('/reel') === 0) return;
     setTimeout(function () {
@@ -872,6 +928,8 @@
       reportChrome(true);
       lastInbox = '';
       scrapeInbox();
+      lastHeavy = 0;
+      if (root.classList.contains('lumen-reels')) setTimeout(resumeReel, 60);
     }
   };
 
@@ -974,17 +1032,6 @@
       post({ type: 'share', url: url });
       return;
     }
-    // Hold on a reel to pause or play it. (Saving is a button now.)
-    if (!root.classList.contains('lumen-reels')) return;
-    var tgt = document.elementFromPoint(startX, startY);
-    if (!tgt || !tgt.closest || tgt.closest('[role="dialog"], #lumen-reelbar')) return;
-    var hit = tgt.closest('a, button, [role="button"]');
-    if (hit) {
-      var hr = hit.getBoundingClientRect();
-      if (hr.width * hr.height < window.innerWidth * window.innerHeight * 0.3) return;
-    }
-    suppressUntil = Date.now() + 800;
-    togglePause();
   }
 
   document.addEventListener('touchstart', function (e) {
@@ -1051,6 +1098,9 @@
   // re-checking the whole page more than about twice a second.
   // ---------------------------------------------------------------
   var pending = false;
+  // Whole-page scans (pop-ups, suggested posts, the top bar) run at most
+  // about once a second; the cheap checks run on every change.
+  var lastHeavy = 0;
   function tick() {
     try {
       ensureStyle();
@@ -1058,15 +1108,15 @@
       if (feeder) return;
       fixViewport();
       if (!active) return;
-      hideAppPrompts();
+      var heavy = Date.now() - lastHeavy > 1200;
+      if (heavy) { lastHeavy = Date.now(); hideAppPrompts(); }
       if (quiet) return;
-      markSuggested();
+      if (heavy) markSuggested();
       routeCheck(false);
       reportChrome(false);
       scrapeInbox();
-      applyInboxView();
       reelsPage();
-      markTopbar();
+      if (heavy) markTopbar();
     } catch (e) {}
   }
   function schedule() {
