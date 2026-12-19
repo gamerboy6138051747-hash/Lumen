@@ -31,8 +31,10 @@ struct InstagramWebView: UIViewRepresentable {
             let cards: Bool
             let accent: String
             let block: Bool
+            let theme: String
 
             init(_ s: LumenSettings) {
+                theme = s.theme.rawValue
                 focus = s.focus
                 cards = s.cardFeed
                 accent = s.accent.rawValue
@@ -53,8 +55,8 @@ struct InstagramWebView: UIViewRepresentable {
         private var ruleList: WKContentRuleList?
         private var didReportLoaded = false
         private var lastMoreReels = Date.distantPast
-        private var likeQueue: [(code: String, like: Bool)] = []
-        private var likeBusy = false
+        private var actQueue: [(code: String, kind: String, want: Bool)] = []
+        private var actBusy = false
         private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
         private let noticeFeedback = UINotificationFeedbackGenerator()
 
@@ -98,7 +100,11 @@ struct InstagramWebView: UIViewRepresentable {
             page.onSelectTab = { [weak self] id, path in self?.select(id, path: path) }
             page.onOpen = { [weak self] url in self?.open(url) }
             page.onMoreReels = { [weak self] in self?.moreReels() }
-            page.onLike = { [weak self] code, like in self?.queueLike(code, like) }
+            page.onAct = { [weak self] code, kind, want in self?.queueAct(code, kind, want) }
+            page.onOpenChat = { [weak self] path in self?.makeChat(path: path) ?? WKWebView() }
+            page.onInboxMore = { [weak self] in
+                self?.tabs["dm"]?.evaluateJavaScript("window.__lumenInboxMore && window.__lumenInboxMore()")
+            }
             page.onSaveVideo = { [weak self] url in self?.save(url, isVideo: true) }
             page.onShare = { [weak self] url in self?.presentShare(url) }
             page.makeSheetWebView = { [weak self] in self?.makeSheetWebView() ?? WKWebView() }
@@ -180,6 +186,11 @@ struct InstagramWebView: UIViewRepresentable {
 
         func select(_ id: String, path: String) {
             if id == "reels" {
+                if activeID == "reels" {
+                    // Tapping Reels again starts a fresh batch, like the real app.
+                    refreshReels()
+                    return
+                }
                 ensureFeeder()
                 if activeID != "reels", let current = tabs[activeID] {
                     current.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
@@ -237,10 +248,36 @@ struct InstagramWebView: UIViewRepresentable {
         }
 
         private func moreReels() {
-            guard Date().timeIntervalSince(lastMoreReels) > 2 else { return }
+            guard Date().timeIntervalSince(lastMoreReels) > 3 else { return }
             lastMoreReels = Date()
             ensureFeeder()
+            let countBefore = page.reels.count
             tabs["reels"]?.evaluateJavaScript("window.__lumenReelMore && window.__lumenReelMore()")
+            // If Instagram sends nothing new, start a fresh batch from the
+            // last reel so the feed never dead-ends.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
+                guard let self = self, self.page.reels.count == countBefore,
+                      let last = self.page.reels.last?.code else { return }
+                self.tabs["reels"]?.load(URLRequest(url: URL(string: Self.base + "/reels/(last)/?lumen_feeder=1")!))
+            }
+        }
+
+        private func refreshReels() {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            page.reels = []
+            page.reelIndex = 0
+            ensureFeeder()
+            tabs["reels"]?.load(URLRequest(url: URL(string: Self.base + "/reels/?lumen_feeder=1")!))
+        }
+
+        /// A live page for one open chat window.
+        private func makeChat(path: String) -> WKWebView {
+            let webView = WKWebView(frame: container?.bounds ?? .zero, configuration: config)
+            style(webView)
+            if let url = URL(string: Self.base + path) {
+                webView.load(URLRequest(url: url))
+            }
+            return webView
         }
 
         @objc private func memoryWarning() {
@@ -266,7 +303,8 @@ struct InstagramWebView: UIViewRepresentable {
                 "cards": s.cardFeed,
                 "accent": s.accent.css,
                 "accent2": s.accent.lightCSS,
-                "block": s.blockTracking
+                "block": s.blockTracking,
+                "theme": s.theme.rawValue
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: cfg),
                   let json = String(data: data, encoding: .utf8) else { return "{}" }
@@ -443,6 +481,19 @@ struct InstagramWebView: UIViewRepresentable {
                 if let sender = sender, sender === tabs[activeID] { tapFeedback.impactOccurred(intensity: 0.6) }
             case "chrome":
                 updateChrome(body, from: sender)
+            case "inbox":
+                guard let sender = sender, sender === tabs["dm"],
+                      let raw = body["items"] as? [[String: Any]] else { return }
+                page.inbox = raw.compactMap { d in
+                    guard let title = d["title"] as? String, !title.isEmpty else { return nil }
+                    return InboxThread(title: title,
+                                       preview: d["preview"] as? String ?? "",
+                                       avatar: (d["avatar"] as? String).flatMap { URL(string: $0) },
+                                       unread: d["unread"] as? Bool ?? false)
+                }
+            case "thread":
+                guard let id = body["id"] as? String, let title = body["title"] as? String else { return }
+                InboxStore.shared.threadIDs[title] = id
             case "reels":
                 guard let sender = sender, sender === tabs["reels"],
                       let raw = body["items"] as? [[String: Any]] else { return }
@@ -474,10 +525,14 @@ struct InstagramWebView: UIViewRepresentable {
                             poster: (d["poster"] as? String).flatMap { URL(string: $0) },
                             user: d["user"] as? String ?? "",
                             avatar: (d["avatar"] as? String).flatMap { URL(string: $0) },
+                            verified: d["verified"] as? Bool ?? false,
+                            following: d["following"] as? Bool,
                             caption: d["caption"] as? String ?? "",
+                            audio: d["audio"] as? String ?? "",
                             likes: (d["likes"] as? NSNumber)?.intValue ?? 0,
                             comments: (d["comments"] as? NSNumber)?.intValue ?? 0,
-                            liked: d["liked"] as? Bool ?? false)
+                            liked: d["liked"] as? Bool ?? false,
+                            saved: d["saved"] as? Bool ?? false)
         }
 
         private func updateChrome(_ body: [String: Any], from sender: WKWebView?) {
@@ -503,38 +558,38 @@ struct InstagramWebView: UIViewRepresentable {
             if let path = body["path"] as? String, page.path != path { page.path = path }
         }
 
-        // MARK: Likes for the reels player
+        // MARK: Reel actions (like, save, follow) through Instagram's own buttons
 
-        private func queueLike(_ code: String, _ like: Bool) {
-            likeQueue.append((code: code, like: like))
-            runNextLike()
+        private func queueAct(_ code: String, _ kind: String, _ want: Bool) {
+            actQueue.append((code: code, kind: kind, want: want))
+            runNextAct()
         }
 
-        private func runNextLike() {
-            guard !likeBusy, !likeQueue.isEmpty else { return }
-            likeBusy = true
-            let job = likeQueue.removeFirst()
-            // The feeder flag keeps this invisible page from playing sound.
+        private func runNextAct() {
+            guard !actBusy, !actQueue.isEmpty else { return }
+            actBusy = true
+            let job = actQueue.removeFirst()
+            // The quiet flag keeps this invisible page from playing sound.
             actionWebView.load(URLRequest(url: URL(string: Self.base + "/reel/\(job.code)/?lumen_feeder=1")!))
-            tryLike(job, attempt: 0)
+            tryAct(job, attempt: 0)
         }
 
-        private func tryLike(_ job: (code: String, like: Bool), attempt: Int) {
+        private func tryAct(_ job: (code: String, kind: String, want: Bool), attempt: Int) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self = self else { return }
-                let js = "window.__lumenLikeHere ? window.__lumenLikeHere(\(job.like)) : 'missing'"
+                let js = "window.__lumenAct ? window.__lumenAct('\(job.kind)', \(job.want)) : 'missing'"
                 self.actionWebView.evaluateJavaScript(js) { result, _ in
                     let state = result as? String ?? "missing"
                     if state == "missing" && attempt < 16 {
-                        self.tryLike(job, attempt: attempt + 1)
+                        self.tryAct(job, attempt: attempt + 1)
                         return
                     }
                     if state == "missing" {
-                        self.page.revertLike(job.code)
-                        self.page.showNotice("Couldn\u{2019}t reach Instagram to like that")
+                        self.page.revertAct(job.code, kind: job.kind)
+                        self.page.showNotice("Couldn\u{2019}t reach Instagram")
                     }
-                    self.likeBusy = false
-                    self.runNextLike()
+                    self.actBusy = false
+                    self.runNextAct()
                 }
             }
         }
