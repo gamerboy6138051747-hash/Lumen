@@ -1,0 +1,14 @@
+[
+  { "trigger": { "url-filter": "instagram\\.com/ajax/bz" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "instagram\\.com/ajax/qm" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "instagram\\.com/logging" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "instagram\\.com/api/v1/web/logging" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "logging_client_events" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "/falco" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "graph\\.instagram\\.com/logging" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "facebook\\.com/tr[/?]" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "facebook\\.com/signals" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "connect\\.facebook\\.net" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "doubleclick\\.net" }, "action": { "type": "block" } },
+  { "trigger": { "url-filter": "google-analytics\\.com" }, "action": { "type": "block" } }
+]
