@@ -285,29 +285,6 @@
     'html.lumen-override.lumen-cards main article { border-radius: 0 !important; background: rgba(255, 255, 255, 0.025) !important;',
     '  border: 1px solid rgba(var(--lumen-accent), 0.3) !important;',
     '  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); }',
-    // Lumen's bar inside Instagram's real inbox.
-    '#lumen-inboxbar { padding: 6px 12px 8px; }',
-    '#lumen-inboxbar button { -webkit-appearance: none; appearance: none; border: 0; margin: 0; cursor: pointer; }',
-    '#lumen-inboxbar .lp { display: flex; gap: 14px; overflow-x: auto; padding: 4px 2px 12px; }',
-    '#lumen-inboxbar .lp button { background: none; padding: 0; width: 58px; flex: none; display: flex;',
-    '  flex-direction: column; align-items: center; gap: 5px; color: #fff; }',
-    '#lumen-inboxbar .lp img, #lumen-inboxbar .lp i { width: 52px; height: 52px; border-radius: 50%; object-fit: cover;',
-    '  display: flex; align-items: center; justify-content: center; font-style: normal; font-size: 20px; font-weight: 700;',
-    '  background: rgba(var(--lumen-accent), 0.22); box-shadow: 0 0 0 2px #000, 0 0 0 3.5px rgb(var(--lumen-accent)); }',
-    '#lumen-inboxbar .lp span { font-size: 11px; max-width: 58px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; }',
-    '#lumen-inboxbar .lc { display: flex; gap: 6px; overflow-x: auto; align-items: center; }',
-    '#lumen-inboxbar .lc button { flex: none; padding: 7px 13px; border-radius: 999px; background: rgba(255, 255, 255, 0.08);',
-    '  color: #fff; font-size: 13px; font-weight: 600; line-height: 1.2; }',
-    '#lumen-inboxbar .lc button.on { background: rgb(var(--lumen-accent-2)); color: #000; }',
-    '#lumen-inboxbar .lc button.eye { margin-left: auto; padding: 6px 9px; display: flex; background: none; color: rgba(255, 255, 255, 0.75); }',
-    '#lumen-inboxbar .lc button.eye.on { color: rgb(var(--lumen-accent-2)); }',
-    '#lumen-inboxbar .lm { padding: 56px 0; text-align: center; color: #fff; font-size: 17px; font-weight: 600; }',
-    '#lumen-inboxbar .lm small { display: block; margin-top: 6px; font-size: 13px; font-weight: 400; opacity: 0.55; }',
-    '.lumen-row-pinned { box-shadow: inset 3px 0 0 rgb(var(--lumen-accent)) !important; }',
-    'html.lumen-override #lumen-inboxbar .lc button, html.lumen-override #lumen-inboxbar .lp img,',
-    '  html.lumen-override #lumen-inboxbar .lp i { border-radius: 0; }',
-    'html.lumen-override #lumen-inboxbar .lc button { text-transform: uppercase; letter-spacing: 0.08em; font-size: 12px; }',
-    'html.lumen-override #lumen-inboxbar .lm { text-transform: uppercase; letter-spacing: 0.1em; }',
     // Instagram's own reels, in Lumen's style.
     'html.lumen-reels, html.lumen-reels body { background: #000 !important; }',
     'html.lumen-reels svg[aria-label] { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6)); }',
@@ -316,8 +293,15 @@
     '  color: rgb(var(--lumen-accent-2)) !important; fill: rgb(var(--lumen-accent-2)) !important; }',
     'html.lumen-reels span { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55); }',
     'html.lumen-override.lumen-reels a[href^="/"] span { text-transform: uppercase; letter-spacing: 0.05em; }',
-    '.lumen-dl { display: flex; flex-direction: column; align-items: center; padding: 10px 0 4px; color: #fff; cursor: pointer; }',
-    '.lumen-dl svg { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6)); }',
+    // Frosted Instagram header and soft page entrances.
+    '.lumen-topbar, .lumen-topbar > div, .lumen-topbar > div > div { background-color: transparent !important; }',
+    '.lumen-topbar { background: rgba(0, 0, 0, 0.6) !important; -webkit-backdrop-filter: blur(22px) saturate(1.7) !important;',
+    '  backdrop-filter: blur(22px) saturate(1.7) !important; border-bottom: 0.5px solid rgba(255, 255, 255, 0.07) !important; }',
+    'html.lumen-override .lumen-topbar { background: rgba(12, 14, 16, 0.7) !important;',
+    '  border-bottom: 1px solid rgba(var(--lumen-accent), 0.25) !important; }',
+    '@keyframes lumenIn { from { opacity: 0.2; } to { opacity: 1; } }',
+    '.lumen-enter { animation: lumenIn .3s cubic-bezier(.2, .8, .2, 1) both; }',
+    'html, body { transition: background-color .3s ease; }',
     '#lumen-progress { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 2147483647;',
     '  pointer-events: none; background: rgb(var(--lumen-accent)); box-shadow: 0 0 8px rgba(var(--lumen-accent), 0.8);',
     '  transform-origin: 0 50%; transform: scaleX(0); opacity: 0; }',
@@ -460,7 +444,7 @@
     for (var j = 0; j < dialogs.length; j++) {
       var dlg = dialogs[j];
       if (dlg.classList.contains('lumen-hide')) continue;
-      if (!/(in the app|open instagram|get the app|use the app|open app)/i.test(dlg.textContent || '')) continue;
+      if (!/(in the app|open instagram|get the app|use the app|open app|turn on notifications|save your login info|add instagram to your home screen)/i.test(dlg.textContent || '')) continue;
       var btns = dlg.querySelectorAll('button, [role="button"]');
       var dismissed = false;
       for (var k = 0; k < btns.length && !dismissed; k++) {
@@ -553,168 +537,60 @@
     }
     return n;
   }
-  // Lumen's extras inside Instagram's real chat list: filters and pinned
-  // chats above the list, hidden chats removed, and hide-all.
-  var inboxState = null, inboxFilter = 'all', helloSent = false, avatars = {};
-  var ibar = null, ibarKey = '';
-  try { inboxFilter = sessionStorage.getItem('__lumen_filter') || 'all'; } catch (e) {}
-  window.__lumenInboxState = function (st) { inboxState = st; ibarKey = ''; applyInboxView(); };
-  window.__lumenInboxView = function () { applyInboxView(); };
-  function esc(t) {
-    return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
+  function applyInboxView() {}
+  window.__lumenInboxView = function () {};
+
+  // Reels: Instagram's own reels page, in Lumen's style.
+  function reelsPage() {
+    root.classList.toggle('lumen-reels', /^\/reels?\//.test(location.pathname));
   }
-  var EYE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
-    '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
-  var EYE_OFF = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
-    '<path d="M3 3l18 18"/><path d="M10.6 5.1A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1"/>' +
-    '<path d="M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7c1.9 0 3.6-.6 5-1.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
-  function inboxBarHTML(st) {
-    var h = '', hidden = st.hidden || [];
-    var pins = (st.pinned || []).filter(function (t) { return hidden.indexOf(t) < 0; });
-    if (pins.length && !st.hideAll) {
-      h += '<div class="lp">';
-      pins.forEach(function (t) {
-        var a = avatars[t];
-        h += '<button data-pin="' + esc(t) + '">' +
-          (a ? '<img src="' + esc(a) + '">' : '<i>' + esc(t.charAt(0).toUpperCase()) + '</i>') +
-          '<span>' + esc(t.split(' ')[0]) + '</span></button>';
-      });
-      h += '</div>';
-    }
-    h += '<div class="lc">';
-    if (!st.hideAll) {
-      var chips = [['all', 'All'], ['unread', 'Unread'], ['pinned', 'Pinned']];
-      (st.categories || []).forEach(function (c) { chips.push(['cat:' + c, c]); });
-      chips.push(['hidden', 'Hidden' + (hidden.length ? ' ' + hidden.length : '')]);
-      chips.forEach(function (c) {
-        h += '<button data-filter="' + esc(c[0]) + '"' + (c[0] === inboxFilter ? ' class="on"' : '') + '>' + esc(c[1]) + '</button>';
-      });
-      h += '<button data-add="1">+</button>';
-    }
-    h += '<button data-eye="1" class="eye' + (st.hideAll ? ' on' : '') + '">' + (st.hideAll ? EYE : EYE_OFF) + '</button></div>';
-    if (st.hideAll) h += '<div class="lm">Inbox hidden<small>Hold here to show it</small></div>';
-    return h;
-  }
-  function wireInboxBar(bar) {
-    var timer = null, sx = 0, sy = 0, held = false;
-    bar.addEventListener('touchstart', function (e) {
-      held = false;
-      var t = e.target.closest ? e.target.closest('[data-filter^="cat:"], .lm') : null;
-      if (!t || !e.touches[0]) return;
-      sx = e.touches[0].clientX;
-      sy = e.touches[0].clientY;
-      clearTimeout(timer);
-      timer = setTimeout(function () {
-        held = true;
-        if (t.classList.contains('lm')) post({ type: 'inboxHideAll', on: false });
-        else post({ type: 'categoryMenu', name: t.getAttribute('data-filter').slice(4) });
-      }, 550);
-    }, { passive: true });
-    bar.addEventListener('touchmove', function (e) {
-      var p = e.touches[0];
-      if (p && Math.abs(p.clientX - sx) + Math.abs(p.clientY - sy) > 10) clearTimeout(timer);
-    }, { passive: true });
-    bar.addEventListener('touchend', function () { clearTimeout(timer); }, { passive: true });
-    bar.addEventListener('click', function (e) {
-      e.stopPropagation();
-      if (held) { held = false; return; }
-      var b = e.target.closest ? e.target.closest('button') : null;
-      if (!b) return;
-      post({ type: 'tap' });
-      if (b.hasAttribute('data-filter')) {
-        inboxFilter = b.getAttribute('data-filter');
-        try { sessionStorage.setItem('__lumen_filter', inboxFilter); } catch (x) {}
-        ibarKey = '';
-        applyInboxView();
-      } else if (b.hasAttribute('data-pin')) {
-        var t = b.getAttribute('data-pin');
-        if (window.__lumenOpenRow(t) !== 'done') post({ type: 'openPinned', title: t });
-      } else if (b.hasAttribute('data-add')) {
-        post({ type: 'inboxCategory', title: '' });
-      } else if (b.hasAttribute('data-eye')) {
-        post({ type: 'inboxHideAll', on: !(inboxState && inboxState.hideAll) });
-      }
-    });
-  }
-  function applyInboxView() {
-    if (location.pathname.indexOf('/direct/inbox') !== 0) return;
-    if (!inboxState) {
-      if (!helloSent) { helloSent = true; post({ type: 'inboxHello' }); }
-      return;
-    }
-    var st = inboxState;
-    var rows = inboxRows();
-    if (!rows.length) return;
-    var hidden = {}, pinned = {}, asg = st.assignment || {};
-    (st.hidden || []).forEach(function (t) { hidden[t] = 1; });
-    (st.pinned || []).forEach(function (t) { pinned[t] = 1; });
-    if (inboxFilter.indexOf('cat:') === 0 && (st.categories || []).indexOf(inboxFilter.slice(4)) < 0) inboxFilter = 'all';
-    for (var i = 0; i < rows.length; i++) {
-      var title = rows[i].lines[0];
-      var src = rows[i].img.currentSrc || rows[i].img.src;
-      if (src) avatars[title] = src;
-      var f = inboxFilter, visible;
-      if (st.hideAll) visible = false;
-      else if (f === 'hidden') visible = !!hidden[title];
-      else if (hidden[title]) visible = false;
-      else if (f === 'unread') visible = isUnread(rows[i]);
-      else if (f === 'pinned') visible = !!pinned[title];
-      else if (f.indexOf('cat:') === 0) visible = asg[title] === f.slice(4);
-      else visible = true;
-      var item = itemOf(rows[i].el, rows);
-      item.classList.toggle('lumen-row-hidden', !visible);
-      item.classList.toggle('lumen-row-pinned', !!pinned[title]);
-    }
-    // The bar sits in Instagram's own list, right above the first chat.
-    var first = itemOf(rows[0].el, rows);
-    if (!ibar) {
-      ibar = document.createElement('div');
-      ibar.id = 'lumen-inboxbar';
-      wireInboxBar(ibar);
-    }
-    var key = JSON.stringify([st, inboxFilter, (st.pinned || []).map(function (t) { return avatars[t] || ''; })]);
-    if (key !== ibarKey) { ibarKey = key; ibar.innerHTML = inboxBarHTML(st); }
-    if (first.parentNode && (ibar.parentNode !== first.parentNode || ibar.nextSibling !== first)) {
-      first.parentNode.insertBefore(ibar, first);
+
+  // Instagram's top bar becomes frosted glass.
+  function markTopbar() {
+    var icons = document.querySelectorAll('svg[aria-label="Instagram"], svg[aria-label="Notifications"], ' +
+      'svg[aria-label="New post"], svg[aria-label="Back"]');
+    for (var i = 0; i < icons.length; i++) {
+      var box = fixedAncestor(icons[i]);
+      if (!box || box.classList.contains('lumen-topbar') || box.classList.contains('lumen-igbar')) continue;
+      var r = box.getBoundingClientRect();
+      if (r.top <= 2 && r.height < 90 && r.width > window.innerWidth * 0.8) box.classList.add('lumen-topbar');
     }
   }
 
-  // ---------------------------------------------------------------
-  // Reels: Instagram's own reels page, with a Lumen save button.
-  // ---------------------------------------------------------------
-  var DL = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2"' +
-    ' stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M5 20h14"/></svg>';
-  function reelsPage() {
-    var on = /^\/reels?\//.test(location.pathname);
-    root.classList.toggle('lumen-reels', on);
-    if (!on) return;
-    var likes = document.querySelectorAll('svg[aria-label="Like"], svg[aria-label="Unlike"]');
-    for (var i = 0; i < likes.length; i++) {
-      var col = likes[i], depth = 0;
-      while (col && depth < 9 && !(col.querySelector('svg[aria-label="Comment"]') && col.querySelector('svg[aria-label^="Share"]'))) {
-        col = col.parentElement;
-        depth++;
-      }
-      if (!col || depth >= 9 || col.querySelector('video') || col.querySelector('.lumen-dl')) continue;
-      var b = document.createElement('div');
-      b.className = 'lumen-dl';
-      b.setAttribute('role', 'button');
-      b.setAttribute('aria-label', 'Save to Photos');
-      b.innerHTML = DL;
-      col.appendChild(b);
-    }
+  // The menu bar slides away while you scroll down and returns when you
+  // scroll up (not on reels or inside a chat).
+  var lastY = 0, barDown = false, scrollEl = null;
+  function showBar() {
+    if (barDown) { barDown = false; post({ type: 'scroll', down: false }); }
   }
-  document.addEventListener('click', function (e) {
-    var b = e.target && e.target.closest ? e.target.closest('.lumen-dl') : null;
-    if (!b) return;
-    e.preventDefault();
-    e.stopPropagation();
-    var n = b, vid = null;
-    while (n && !(vid = n.querySelector('video'))) n = n.parentElement;
-    var src = vid ? (vid.currentSrc || vid.src || '') : '';
-    if (/^https?:/.test(src)) post({ type: 'save', kind: 'video', url: src });
-    else window.__lumenToast('This reel can\u2019t be saved here');
-  }, true);
+  document.addEventListener('scroll', function (e) {
+    if (!active || quiet || feeder) return;
+    var p = location.pathname;
+    if (p.indexOf('/reel') === 0 || p.indexOf('/direct/t/') === 0) { showBar(); return; }
+    var t = (e.target === document || e.target === document.body) ? (document.scrollingElement || root) : e.target;
+    if (!t || t.nodeType !== 1 || t.scrollHeight - t.clientHeight < 200) return;
+    if (scrollEl !== t) { scrollEl = t; lastY = t.scrollTop; return; }
+    var y = t.scrollTop, dy = y - lastY;
+    if (y < 60) { lastY = y; showBar(); return; }
+    if (Math.abs(dy) < 14) return;
+    lastY = y;
+    var down = dy > 0;
+    if (down !== barDown) { barDown = down; post({ type: 'scroll', down: down }); }
+  }, { passive: true, capture: true });
+
+  // Each new page fades in softly.
+  function pageEnter() {
+    showBar();
+    scrollEl = null;
+    if (quiet || feeder || location.pathname.indexOf('/reel') === 0) return;
+    setTimeout(function () {
+      var m = document.querySelector('main') || document.body;
+      if (!m) return;
+      m.classList.remove('lumen-enter');
+      void m.offsetWidth;
+      m.classList.add('lumen-enter');
+    }, 40);
+  }
 
   window.__lumenOpenRow = function (title) {
     var rows = inboxRows();
@@ -862,12 +738,12 @@
     saveScroll();
     var out = pushState.apply(this, arguments);
     if (active && !quiet) startProgress();
-    requestAnimationFrame(function () { routeCheck(false); reportThread(); });
+    requestAnimationFrame(function () { routeCheck(false); reportThread(); pageEnter(); });
     return out;
   };
   window.addEventListener('popstate', function () {
     if (active && !quiet) startProgress();
-    requestAnimationFrame(function () { routeCheck(false); });
+    requestAnimationFrame(function () { routeCheck(false); pageEnter(); });
     restoreIfLost(location.pathname);
   });
 
@@ -910,12 +786,6 @@
 
   function longPress() {
     pressTimer = null;
-    if (pressRow) {
-      suppressUntil = Date.now() + 800;
-      post({ type: 'rowMenu', title: pressRow.lines[0], avatar: pressRow.img.currentSrc || pressRow.img.src,
-             unread: isUnread(pressRow) });
-      return;
-    }
     if (pressShare) {
       var art = pressShare.closest('article');
       var link = art && art.querySelector('a[href*="/p/"], a[href*="/reel/"]');
@@ -1015,6 +885,7 @@
       scrapeInbox();
       applyInboxView();
       reelsPage();
+      markTopbar();
     } catch (e) {}
   }
   function schedule() {
