@@ -103,22 +103,14 @@
   shieldWebGLProto(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
 
   // ------------------------------------------------------------------
-  // Screen: report the most common modern iPhone signature
-  // (390x844 @3x — iPhone 12/13/14 class). Normalizes your profile to
-  // a mass-market device instead of your exact hardware.
+  // Screen: left as the real values so the page fits this iPhone exactly.
+// The size is shared by every phone of the same model.
   // ------------------------------------------------------------------
-  const SCREEN_W = 390, SCREEN_H = 844;
   function overrideGetter(obj, prop, value) {
     try {
       Object.defineProperty(obj, prop, { get: () => value, configurable: true });
     } catch (e) {}
   }
-  overrideGetter(screen, 'width', SCREEN_W);
-  overrideGetter(screen, 'height', SCREEN_H);
-  overrideGetter(screen, 'availWidth', SCREEN_W);
-  overrideGetter(screen, 'availHeight', SCREEN_H);
-  overrideGetter(screen, 'colorDepth', 30); // iOS panels report 30-bit in practice
-  overrideGetter(window, 'devicePixelRatio', 3);
 
   // ------------------------------------------------------------------
   // Navigator: generic hardware values. deviceMemory is only touched if
