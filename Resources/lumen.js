@@ -287,6 +287,12 @@
     '  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); }',
     // Instagram's own reels, in Lumen's style.
     'html.lumen-reels, html.lumen-reels body { background: #000 !important; }',
+    // A soft fade behind the clock and battery while the reel runs under them.
+    'html.lumen-reels body::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: 120px;',
+    '  z-index: 2147483000; pointer-events: none; background: linear-gradient(rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0)); }',
+    // No stray text cursor over the video (comment and share sheets keep theirs).
+    'html.lumen-reels, html.lumen-reels * { caret-color: transparent; }',
+    'html.lumen-reels [role="dialog"], html.lumen-reels [role="dialog"] * { caret-color: auto; }',
     'html.lumen-reels svg[aria-label] { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.6)); }',
     'html.lumen-reels svg[aria-label="Unlike"], html.lumen-reels svg[aria-label="Unlike"] path,',
     '  html.lumen-reels svg[aria-label="Remove"], html.lumen-reels svg[aria-label="Remove"] path {',
@@ -542,7 +548,15 @@
 
   // Reels: Instagram's own reels page, in Lumen's style.
   function reelsPage() {
-    root.classList.toggle('lumen-reels', /^\/reels?\//.test(location.pathname));
+    var on = /^\/reels?\//.test(location.pathname);
+    root.classList.toggle('lumen-reels', on);
+    if (!on) return;
+    // Instagram leaves a hidden text box focused over the video; let it go.
+    var ae = document.activeElement;
+    if (ae && ae !== document.body && !ae.closest('[role="dialog"]') &&
+        (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable)) {
+      ae.blur();
+    }
   }
 
   // Instagram's top bar becomes frosted glass.
