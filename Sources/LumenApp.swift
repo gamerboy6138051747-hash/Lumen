@@ -42,7 +42,12 @@ final class PageModel: ObservableObject {
     @Published var offline = false
     @Published var showSettings = false
     @Published var zoom: IdentifiedURL?
-    @Published var comments: IdentifiedURL?
+    @Published var webSheet: IdentifiedURL?
+
+    // Native inbox and open chat windows
+    @Published var inbox: [InboxThread] = []
+    @Published var chats: [ChatSession] = []
+    @Published var expandedChat: UUID?
     @Published var notice: String?
 
     // Reels player
@@ -58,7 +63,9 @@ final class PageModel: ObservableObject {
     var onSelectTab: ((String, String) -> Void)?
     var onOpen: ((URL) -> Void)?
     var onMoreReels: (() -> Void)?
-    var onLike: ((String, Bool) -> Void)?
+    var onAct: ((String, String, Bool) -> Void)?
+    var onOpenChat: ((String) -> WKWebView)?
+    var onInboxMore: (() -> Void)?
     var onSaveVideo: ((URL) -> Void)?
     var onShare: ((URL) -> Void)?
     var makeSheetWebView: (() -> WKWebView)?
@@ -163,23 +170,98 @@ final class PageModel: ObservableObject {
         guard let i = reels.firstIndex(where: { $0.code == code }) else { return }
         reels[i].liked.toggle()
         reels[i].likes = max(0, reels[i].likes + (reels[i].liked ? 1 : -1))
-        onLike?(code, reels[i].liked)
+        onAct?(code, "like", reels[i].liked)
     }
 
-    func revertLike(_ code: String) {
+    func toggleSave(_ code: String) {
         guard let i = reels.firstIndex(where: { $0.code == code }) else { return }
-        reels[i].liked.toggle()
-        reels[i].likes = max(0, reels[i].likes + (reels[i].liked ? 1 : -1))
+        reels[i].saved.toggle()
+        onAct?(code, "save", reels[i].saved)
+        showNotice(reels[i].saved ? "Saved to your collection" : "Removed from saved")
     }
 
-    func openComments(_ code: String) {
-        if let url = URL(string: "https://www.instagram.com/p/\(code)/comments/") {
-            comments = IdentifiedURL(url: url)
+    func follow(_ code: String) {
+        guard let i = reels.firstIndex(where: { $0.code == code }) else { return }
+        let user = reels[i].user
+        for j in reels.indices where reels[j].user == user { reels[j].following = true }
+        onAct?(code, "follow", true)
+    }
+
+    /// Undo an optimistic change when Instagram couldn't be reached.
+    func revertAct(_ code: String, kind: String) {
+        guard let i = reels.firstIndex(where: { $0.code == code }) else { return }
+        switch kind {
+        case "like":
+            reels[i].liked.toggle()
+            reels[i].likes = max(0, reels[i].likes + (reels[i].liked ? 1 : -1))
+        case "save":
+            reels[i].saved.toggle()
+        case "follow":
+            let user = reels[i].user
+            for j in reels.indices where reels[j].user == user { reels[j].following = false }
+        default:
+            break
+        }
+    }
+
+    /// Opens one of Instagram's own sheets for a reel: "Comment",
+    /// "Share" (send to friends) or "More options".
+    func openReelSheet(_ code: String, tap: String) {
+        let label = tap.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? tap
+        if let url = URL(string: "https://www.instagram.com/reel/\(code)/?lumen_quiet=1&lumen_tap=\(label)") {
+            webSheet = IdentifiedURL(url: url)
         }
     }
 
     func shareReel(_ code: String) {
         if let url = URL(string: "https://www.instagram.com/reel/\(code)/") { onShare?(url) }
+    }
+
+    func openProfile(_ user: String) {
+        guard !user.isEmpty else { return }
+        openPath("/\(user)/")
+    }
+
+    // MARK: Chats
+
+    func moreInbox() {
+        onInboxMore?()
+    }
+
+    func openChat(_ thread: InboxThread) {
+        if let open = chats.first(where: { $0.title == thread.title }) {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { expandedChat = open.id }
+            return
+        }
+        let path: String
+        if let id = InboxStore.shared.threadIDs[thread.title] {
+            path = "/direct/t/\(id)/"
+        } else {
+            let name = thread.title.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? thread.title
+            path = "/direct/inbox/?lumen_open=\(name)"
+        }
+        startChat(title: thread.title, avatar: thread.avatar, path: path)
+    }
+
+    func openChat(title: String, path: String) {
+        if let open = chats.first(where: { $0.title == title }) {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { expandedChat = open.id }
+            return
+        }
+        startChat(title: title, avatar: nil, path: path)
+    }
+
+    private func startChat(title: String, avatar: URL?, path: String) {
+        guard let make = onOpenChat else { return }
+        let session = ChatSession(title: title, avatar: avatar, webView: make(path))
+        chats.append(session)
+        if chats.count > 5 { chats.removeFirst() }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { expandedChat = session.id }
+    }
+
+    func closeChat(_ id: UUID) {
+        chats.removeAll { $0.id == id }
+        if expandedChat == id { expandedChat = nil }
     }
 
     func saveVideo(_ url: URL) {
@@ -200,7 +282,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
+            settings.theme.background.ignoresSafeArea()
 
             // One live page per tab. The page sits inside the safe area and
             // moves up with the keyboard, keeping the DM composer above it.
@@ -219,11 +301,34 @@ struct ContentView: View {
                     .zIndex(0.8)
             }
 
+            if page.activeTab == "dm" && page.pageLoaded && !page.offline {
+                InboxScreen()
+                    .transition(.opacity)
+                    .zIndex(0.8)
+            }
+
             if page.barVisible {
                 NativeTabBar()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(1)
             }
+
+            if !page.chats.isEmpty && page.expandedChat == nil && page.pageLoaded {
+                ChatHeads()
+                    .transition(.scale.combined(with: .opacity))
+                    .zIndex(1.2)
+            }
+
+            if page.expandedChat != nil {
+                ChatPanel()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(1.4)
+            }
+
+            if settings.theme.isOverride {
+                Scanlines().zIndex(1.45)
+            }
+            GlitchFlash(trigger: page.activeTab).zIndex(1.46)
 
             if let notice = page.notice {
                 NoticeView(text: notice)
@@ -249,14 +354,16 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.2), value: page.tabLoading)
         .animation(.easeOut(duration: 0.18), value: page.activeTab)
         .animation(.easeInOut(duration: 0.3), value: page.offline)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: page.expandedChat)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: page.chats.count)
         .sheet(isPresented: $page.showSettings) {
             SettingsSheet()
                 .environmentObject(settings)
                 .environmentObject(page)
                 .presentationDetents([.medium, .large])
         }
-        .sheet(item: $page.comments) { item in
-            CommentsSheet(url: item.url)
+        .sheet(item: $page.webSheet) { item in
+            WebSheet(url: item.url)
                 .environmentObject(page)
                 .environmentObject(settings)
         }
