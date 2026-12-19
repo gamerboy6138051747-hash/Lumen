@@ -4,12 +4,11 @@ import Photos
 import UIKit
 
 struct InstagramWebView: UIViewRepresentable {
-    @ObservedObject var pageModel: PageModel
-
-    private let homeURL = URL(string: "https://www.instagram.com/")!
+    @ObservedObject var page: PageModel
+    @ObservedObject var settings: LumenSettings
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(pageModel: pageModel)
+        Coordinator(page: page)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -25,19 +24,7 @@ struct InstagramWebView: UIViewRepresentable {
         let safariVersion = UIDevice.current.systemVersion
             .split(separator: ".").prefix(2).joined(separator: ".")
         config.applicationNameForUserAgent = "Version/\(safariVersion) Mobile/15E148 Safari/604.1"
-
-        // shield.js (fingerprint protection) and lumen.js (theme, app banners,
-        // focus mode, long-press save, haptics) run before Instagram's code.
-        let controller = config.userContentController
-        for name in ["shield", "lumen"] {
-            if let url = Bundle.main.url(forResource: name, withExtension: "js"),
-               let js = try? String(contentsOf: url, encoding: .utf8) {
-                controller.addUserScript(
-                    WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-                )
-            }
-        }
-        controller.add(context.coordinator, name: "lumen")
+        config.userContentController.add(context.coordinator, name: "lumen")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -52,42 +39,67 @@ struct InstagramWebView: UIViewRepresentable {
         webView.translatesAutoresizingMaskIntoConstraints = false
         if #available(iOS 16.4, *) { webView.isInspectable = true }
 
-        // Pull to refresh, tinted Lumen violet.
+        // Pull to refresh, tinted with the accent colour.
         let refresh = UIRefreshControl()
-        refresh.tintColor = UIColor(red: 0.65, green: 0.61, blue: 1.0, alpha: 1)
+        refresh.tintColor = settings.accent.uiColor
         refresh.addTarget(context.coordinator,
                           action: #selector(Coordinator.pullToRefresh(_:)),
                           for: .valueChanged)
         webView.scrollView.refreshControl = refresh
-        context.coordinator.attach(webView, refresh: refresh)
 
+        let coordinator = context.coordinator
+        coordinator.attach(webView, refresh: refresh)
+        page.webView = webView
+        coordinator.installScripts(settings)
+        coordinator.applied = Coordinator.Snapshot(settings)
+        coordinator.applyBlocking(settings.blockTracking) {
+            coordinator.startLoading()
+        }
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        // Load exactly once.
-        guard !context.coordinator.didStartLoad else { return }
-        context.coordinator.didStartLoad = true
-        uiView.load(URLRequest(url: homeURL))
+        context.coordinator.sync(settings)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-        let pageModel: PageModel
-        var didStartLoad = false
-        var didReportLoaded = false
+        struct Snapshot: Equatable {
+            let focus: Bool
+            let cards: Bool
+            let accent: String
+            let block: Bool
+
+            init(_ s: LumenSettings) {
+                focus = s.focus
+                cards = s.cardFeed
+                accent = s.accent.rawValue
+                block = s.blockTracking
+            }
+        }
+
+        let page: PageModel
+        var applied: Snapshot?
 
         private weak var webView: WKWebView?
         private var refresh: UIRefreshControl?
         private var urlObservation: NSKeyValueObservation?
+        private var ruleList: WKContentRuleList?
+        private var didReportLoaded = false
         private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
         private let noticeFeedback = UINotificationFeedbackGenerator()
 
+        private lazy var scriptSources: [String] = ["shield", "lumen"].compactMap { name in
+            guard let url = Bundle.main.url(forResource: name, withExtension: "js") else { return nil }
+            return try? String(contentsOf: url, encoding: .utf8)
+        }
+
+        private static let homeURL = URL(string: "https://www.instagram.com/")!
         // Hosts that stay inside Lumen; any other link opens in Safari.
         private static let insideHosts = ["instagram.com", "cdninstagram.com", "facebook.com",
                                           "fbcdn.net", "fbsbx.com"]
 
-        init(pageModel: PageModel) {
-            self.pageModel = pageModel
+        init(page: PageModel) {
+            self.page = page
         }
 
         func attach(_ webView: WKWebView, refresh: UIRefreshControl) {
@@ -106,6 +118,73 @@ struct InstagramWebView: UIViewRepresentable {
             Self.insideHosts.contains { host == $0 || host.hasSuffix("." + $0) }
         }
 
+        // MARK: Scripts, settings and blocking
+
+        private func configJSON(_ s: LumenSettings) -> String {
+            let cfg: [String: Any] = [
+                "focus": s.focus,
+                "cards": s.cardFeed,
+                "accent": s.accent.css,
+                "accent2": s.accent.lightCSS,
+                "block": s.blockTracking
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: cfg),
+                  let json = String(data: data, encoding: .utf8) else { return "{}" }
+            return json
+        }
+
+        func installScripts(_ s: LumenSettings) {
+            guard let controller = webView?.configuration.userContentController else { return }
+            controller.removeAllUserScripts()
+            controller.addUserScript(WKUserScript(source: "window.__lumenConfig = \(configJSON(s));",
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            for source in scriptSources {
+                controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
+        }
+
+        func sync(_ s: LumenSettings) {
+            let now = Snapshot(s)
+            guard let old = applied, now != old else { return }
+            applied = now
+            installScripts(s)
+            refresh?.tintColor = s.accent.uiColor
+            page.run("window.__lumenApply && window.__lumenApply(\(configJSON(s)))")
+            if now.block != old.block {
+                applyBlocking(now.block) { [weak self] in self?.webView?.reload() }
+            }
+        }
+
+        func applyBlocking(_ on: Bool, then done: @escaping () -> Void) {
+            guard let controller = webView?.configuration.userContentController else { done(); return }
+            controller.removeAllContentRuleLists()
+            guard on else { done(); return }
+            if let list = ruleList {
+                controller.add(list)
+                done()
+                return
+            }
+            guard let url = Bundle.main.url(forResource: "blocklist", withExtension: "json"),
+                  let rules = try? String(contentsOf: url, encoding: .utf8) else { done(); return }
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "lumen-tracking",
+                                                                     encodedContentRuleList: rules) { list, _ in
+                DispatchQueue.main.async {
+                    if let list = list {
+                        self.ruleList = list
+                        controller.add(list)
+                    }
+                    done()
+                }
+            }
+        }
+
+        func startLoading() {
+            guard !page.didStartLoad, let webView = webView else { return }
+            page.didStartLoad = true
+            webView.load(URLRequest(url: page.pendingURL ?? Self.homeURL))
+            page.pendingURL = nil
+        }
+
         @objc func pullToRefresh(_ sender: UIRefreshControl) {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             webView?.reload()
@@ -116,6 +195,7 @@ struct InstagramWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             refresh?.endRefreshing()
+            if page.offline { page.offline = false }
             // Remember the exact Safari user agent for the DM poller.
             webView.evaluateJavaScript("navigator.userAgent") { result, _ in
                 if let ua = result as? String {
@@ -125,7 +205,7 @@ struct InstagramWebView: UIViewRepresentable {
             guard !didReportLoaded else { return }
             didReportLoaded = true
             DispatchQueue.main.async {
-                self.pageModel.pageLoaded = true
+                self.page.pageLoaded = true
             }
         }
 
@@ -135,6 +215,13 @@ struct InstagramWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             refresh?.endRefreshing()
+            let ns = error as NSError
+            let offlineCodes = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
+                                NSURLErrorDataNotAllowed, NSURLErrorCannotFindHost, NSURLErrorTimedOut]
+            if ns.domain == NSURLErrorDomain, offlineCodes.contains(ns.code) {
+                page.offline = true
+                page.pageLoaded = true
+            }
         }
 
         func webView(_ webView: WKWebView,
@@ -187,6 +274,16 @@ struct InstagramWebView: UIViewRepresentable {
             return nil
         }
 
+        // Camera and microphone for posting and voice messages (iOS still
+        // asks you the first time).
+        func webView(_ webView: WKWebView,
+                     requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                     initiatedByFrame frame: WKFrameInfo,
+                     type: WKMediaCaptureType,
+                     decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+            decisionHandler(origin.host.hasSuffix("instagram.com") ? .grant : .deny)
+        }
+
         // MARK: Messages from lumen.js
 
         func userContentController(_ userContentController: WKUserContentController,
@@ -196,8 +293,16 @@ struct InstagramWebView: UIViewRepresentable {
             switch type {
             case "tap":
                 tapFeedback.impactOccurred(intensity: 0.6)
-            case "toggle":
+            case "chrome":
+                updateChrome(body)
+            case "zoom":
+                guard let link = body["url"] as? String, let url = URL(string: link) else { return }
+                UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                page.zoom = IdentifiedURL(url: url)
+            case "share":
+                guard let link = body["url"] as? String, let url = URL(string: link) else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                presentShare(url)
             case "save":
                 guard let link = body["url"] as? String, let url = URL(string: link) else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -207,22 +312,37 @@ struct InstagramWebView: UIViewRepresentable {
             }
         }
 
-        private func toast(_ text: String) {
-            let safe = text.replacingOccurrences(of: "'", with: "\\'")
-            webView?.evaluateJavaScript("window.__lumenToast && window.__lumenToast('\(safe)')")
+        private func updateChrome(_ body: [String: Any]) {
+            let bar = body["bar"] as? Bool ?? false
+            if page.showNativeBar != bar { page.showNativeBar = bar }
+            if let path = body["path"] as? String, page.path != path { page.path = path }
+            if let user = body["username"] as? String, !user.isEmpty, page.username != user { page.username = user }
+            if let link = body["avatar"] as? String, let url = URL(string: link), page.avatarURL != url {
+                page.avatarURL = url
+            }
+            let dm = (body["dm"] as? NSNumber)?.intValue ?? 0
+            if page.dmBadge != dm { page.dmBadge = dm }
+        }
+
+        private func presentShare(_ url: URL) {
+            guard var top = webView?.window?.rootViewController else { return }
+            while let next = top.presentedViewController { top = next }
+            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = webView
+            top.present(sheet, animated: true)
         }
 
         private func finish(_ ok: Bool, _ message: String) {
             DispatchQueue.main.async {
                 self.noticeFeedback.notificationOccurred(ok ? .success : .error)
-                self.toast(message)
+                self.page.toast(message)
             }
         }
 
         // MARK: Save to Photos
 
         private func save(_ url: URL, isVideo: Bool) {
-            toast("Saving…")
+            page.toast("Saving\u{2026}")
             PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
                 guard status == .authorized || status == .limited else {
                     self.finish(false, "Allow Photos access for Lumen in Settings")
