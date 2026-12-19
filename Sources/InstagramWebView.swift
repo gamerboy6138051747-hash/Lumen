@@ -54,6 +54,7 @@ struct InstagramWebView: UIViewRepresentable {
         private var activeID = "home"
         private var ruleList: WKContentRuleList?
         private var didReportLoaded = false
+        private var panStart: CGPoint = .zero
         /// Status bar height above the full-screen reels page.
         private var reelsTop: CGFloat = 0
         private var lastMoreReels = Date.distantPast
@@ -175,13 +176,14 @@ struct InstagramWebView: UIViewRepresentable {
                                        height: bounds.height + top)
                 webView.allowsBackForwardNavigationGestures = false
             }
-            // Swipe sideways anywhere to move between tabs.
-            for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
-                let swipe = UISwipeGestureRecognizer(target: self, action: #selector(tabSwipe(_:)))
-                swipe.direction = direction
-                swipe.delegate = self
-                webView.addGestureRecognizer(swipe)
-            }
+            // Swipe sideways anywhere to move between tabs. The page still gets
+            // every touch, so scrolling and taps are untouched.
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(tabPan(_:)))
+            pan.delegate = self
+            pan.cancelsTouchesInView = false
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            webView.addGestureRecognizer(pan)
             do {
                 let refresh = UIRefreshControl()
                 refresh.tintColor = LumenSettings.shared.accent.uiColor
@@ -305,18 +307,30 @@ struct InstagramWebView: UIViewRepresentable {
             true
         }
 
-        /// Swipe right for the tab on the left, left for the tab on the right.
-        /// Swipes on photo carousels, sideways lists, open sheets, chats and
-        /// the screen edges (back) are left to Instagram.
-        @objc private func tabSwipe(_ swipe: UISwipeGestureRecognizer) {
-            guard let web = swipe.view as? WKWebView, web === tabs[activeID] else { return }
-            let point = swipe.location(in: web)
-            if activeID != "reels" && (point.x < 30 || point.x > web.bounds.width - 30) { return }
-            let toLeft = swipe.direction == .right
-            let js = "window.__lumenCanSwipe ? window.__lumenCanSwipe(\(Int(point.x)), \(Int(point.y))) : true"
-            web.evaluateJavaScript(js) { [weak self] ok, _ in
-                guard let self = self, web === self.tabs[self.activeID], (ok as? Bool) != false else { return }
-                self.swipeTab(toLeft: toLeft)
+        /// Swipe right for the tab on the left, left for the tab on the right:
+        /// a sideways drag of ~60pt, or a quick ~30pt flick. Swipes that start
+        /// at the screen edge (back), on photo carousels, sideways lists or an
+        /// open sheet are left to Instagram.
+        @objc private func tabPan(_ pan: UIPanGestureRecognizer) {
+            guard let web = pan.view as? WKWebView, web === tabs[activeID] else { return }
+            switch pan.state {
+            case .began:
+                panStart = pan.location(in: web)
+            case .ended:
+                let move = pan.translation(in: web)
+                let speed = pan.velocity(in: web)
+                guard abs(move.x) > abs(move.y) * 1.6,
+                      abs(move.x) > 60 || (abs(move.x) > 30 && abs(speed.x) > 450) else { return }
+                let start = panStart
+                if activeID != "reels" && (start.x < 22 || start.x > web.bounds.width - 22) { return }
+                let toLeft = move.x > 0
+                let js = "window.__lumenCanSwipe ? window.__lumenCanSwipe(\(Int(start.x)), \(Int(start.y))) : true"
+                web.evaluateJavaScript(js) { [weak self] ok, _ in
+                    guard let self = self, web === self.tabs[self.activeID], (ok as? Bool) != false else { return }
+                    self.swipeTab(toLeft: toLeft)
+                }
+            default:
+                break
             }
         }
 
