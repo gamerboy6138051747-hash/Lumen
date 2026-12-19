@@ -64,9 +64,26 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Unread count reported by the open app (the native tab bar badge).
-    func noteUnread(_ count: Int) {
-        defaults.set(count, forKey: "lumen.lastUnseen")
+    /// A new message while you're elsewhere in Lumen still shows a banner.
+    func noteUnread(_ count: Int, viewingMessages: Bool = false) {
         Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
+        let notified = defaults.integer(forKey: "lumen.lastNotified")
+        if count > notified && !viewingMessages && enabled {
+            Task { await self.alert(count) }
+        }
+        defaults.set(count, forKey: "lumen.lastNotified")
+    }
+
+    /// The banner in Notification Center.
+    private func alert(_ count: Int) async {
+        let content = UNMutableNotificationContent()
+        content.title = "Instagram"
+        content.body = count == 1 ? "You have 1 unread chat" : "You have \(count) unread chats"
+        content.sound = .default
+        content.threadIdentifier = "lumen.dms"
+        content.userInfo = ["path": "/direct/inbox/"]
+        try? await UNUserNotificationCenter.current()
+            .add(UNNotificationRequest(identifier: "lumen.dms", content: content, trigger: nil))
     }
 
     @discardableResult
@@ -75,19 +92,12 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
         guard let count = await Self.probeUnread() else {
             return record("Couldn't read your inbox. Are you logged in?")
         }
-        let last = defaults.integer(forKey: "lumen.lastUnseen")
-        defaults.set(count, forKey: "lumen.lastUnseen")
-        let center = UNUserNotificationCenter.current()
-        if count > last {
-            let content = UNMutableNotificationContent()
-            content.title = "Instagram"
-            content.body = count == 1 ? "You have 1 unread chat" : "You have \(count) unread chats"
-            content.sound = .default
-            content.threadIdentifier = "lumen.dms"
-            content.userInfo = ["path": "/direct/inbox/"]
-            try? await center.add(UNNotificationRequest(identifier: "lumen.dms", content: content, trigger: nil))
-        }
-        try? await center.setBadgeCount(count)
+        // Compare with the last count a banner was shown for (the open app no
+        // longer overwrites this, which used to swallow every banner).
+        let notified = defaults.integer(forKey: "lumen.lastNotified")
+        defaults.set(count, forKey: "lumen.lastNotified")
+        if count > notified { await alert(count) }
+        try? await UNUserNotificationCenter.current().setBadgeCount(count)
         return record(count == 0 ? "No unread messages" : (count == 1 ? "1 unread chat" : "\(count) unread chats"))
     }
 
@@ -157,8 +167,9 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        // Lumen is open, so the badge on the Messages tab already shows it.
-        completionHandler([])
+        // Show the banner even while Lumen is open (it's only sent when you're
+        // not already looking at your messages).
+        completionHandler([.banner, .list, .sound])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
