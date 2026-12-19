@@ -31,6 +31,13 @@ struct InstagramWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.translatesAutoresizingMaskIntoConstraints = false
+        // Present as mobile Safari: Instagram serves a blank page to the
+        // default WKWebView user agent (no "Version/... Safari/..." token).
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
+        webView.isOpaque = false
+        webView.backgroundColor = .black
+        webView.scrollView.backgroundColor = .black
+        if #available(iOS 16.4, *) { webView.isInspectable = true }
         return webView
     }
 
