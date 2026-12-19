@@ -102,6 +102,11 @@ struct InstagramWebView: UIViewRepresentable {
             page.onMoreReels = { [weak self] in self?.moreReels() }
             page.onAct = { [weak self] code, kind, want in self?.queueAct(code, kind, want) }
             page.onOpenChat = { [weak self] path in self?.makeChat(path: path) ?? WKWebView() }
+            page.onInboxView = { [weak self] json in
+                self?.tabs["dm"]?.evaluateJavaScript("window.__lumenInboxView && window.__lumenInboxView(\(json))")
+            }
+            page.onOpenRow = { [weak self] title in self?.openRow(title) }
+            page.onReelMoved = { [weak self] index in self?.reelMoved(index) }
             page.onInboxMore = { [weak self] in
                 self?.tabs["dm"]?.evaluateJavaScript("window.__lumenInboxMore && window.__lumenInboxMore()")
             }
@@ -201,6 +206,9 @@ struct InstagramWebView: UIViewRepresentable {
                 page.tabLoading = false
                 return
             }
+            if activeID == "reels" {
+                page.webReelsView?.evaluateJavaScript("document.querySelectorAll('video').forEach(function (v) { v.pause(); })")
+            }
             if id == activeID, let current = tabs[id], loaded.contains(id) {
                 // Tapping the open tab goes back to its top level, then scrolls up.
                 current.evaluateJavaScript("window.__lumenGo && window.__lumenGo(\(PageModel.jsString(path)))")
@@ -253,17 +261,44 @@ struct InstagramWebView: UIViewRepresentable {
             ensureFeeder()
             let countBefore = page.reels.count
             tabs["reels"]?.evaluateJavaScript("window.__lumenReelMore && window.__lumenReelMore()")
-            // If Instagram sends nothing new, start a fresh batch from the
-            // last reel so the feed never dead-ends.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
+            // If Instagram still sends nothing new and you're at the end,
+            // hand over to Instagram's own reels right there, so scrolling
+            // never stops.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                 guard let self = self, self.page.reels.count == countBefore,
+                      self.page.reelIndex >= self.page.reels.count - 2,
                       let last = self.page.reels.last?.code else { return }
-                self.tabs["reels"]?.load(URLRequest(url: URL(string: Self.base + "/reels/(last)/?lumen_feeder=1")!))
+                self.page.startWebReels(from: last)
+            }
+        }
+
+        /// The hidden page follows the reel on screen, like your own
+        /// scrolling would, so Instagram keeps loading the next ones.
+        private func reelMoved(_ index: Int) {
+            tabs["reels"]?.evaluateJavaScript("window.__lumenReelSync && window.__lumenReelSync(\(index))")
+            if index + 6 >= page.reels.count { moreReels() }
+        }
+
+        /// Opens a chat from the real inbox by name (used by the pinned row).
+        private func openRow(_ title: String) {
+            guard let dm = tabs["dm"] else { return }
+            dm.evaluateJavaScript("window.__lumenOpenRow ? window.__lumenOpenRow(\(PageModel.jsString(title))) : 'missing'") { result, _ in
+                guard (result as? String) != "done" else { return }
+                let path: String
+                if let id = InboxStore.shared.threadIDs[title] {
+                    path = "/direct/t/\(id)/"
+                } else {
+                    let name = title.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? title
+                    path = "/direct/inbox/?lumen_open=\(name)"
+                }
+                if let url = URL(string: Self.base + path) { dm.load(URLRequest(url: url)) }
             }
         }
 
         private func refreshReels() {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            page.webReelsView?.evaluateJavaScript("document.querySelectorAll('video').forEach(function (v) { v.pause(); })")
+            page.webReelsView = nil
             page.reels = []
             page.reelIndex = 0
             ensureFeeder()
@@ -491,6 +526,12 @@ struct InstagramWebView: UIViewRepresentable {
                                        avatar: (d["avatar"] as? String).flatMap { URL(string: $0) },
                                        unread: d["unread"] as? Bool ?? false)
                 }
+            case "rowMenu":
+                guard let title = body["title"] as? String else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                page.rowMenu = InboxThread(title: title, preview: "",
+                                           avatar: (body["avatar"] as? String).flatMap { URL(string: $0) },
+                                           unread: body["unread"] as? Bool ?? false)
             case "thread":
                 guard let id = body["id"] as? String, let title = body["title"] as? String else { return }
                 InboxStore.shared.threadIDs[title] = id
