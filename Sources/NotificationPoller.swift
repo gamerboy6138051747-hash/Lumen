@@ -55,7 +55,7 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
     private func handleRefresh(task: BGTask) {
         scheduleNextRefresh()
         let work = Task { [weak self] in
-            _ = await self?.poll()
+            _ = await self?.poll(background: true)
             task.setTaskCompleted(success: true)
         }
         task.expirationHandler = {
@@ -86,8 +86,18 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
             .add(UNNotificationRequest(identifier: "lumen.dms", content: content, trigger: nil))
     }
 
+    /// Background checks are also logged on their own line in Settings, so
+    /// you can see whether iOS is actually running them.
     @discardableResult
-    func poll(manual: Bool = false) async -> String {
+    func poll(manual: Bool = false, background: Bool = false) async -> String {
+        let result = await check(manual: manual)
+        if background {
+            defaults.set("Background: " + result, forKey: "lumen.lastBackgroundPoll")
+        }
+        return result
+    }
+
+    private func check(manual: Bool) async -> String {
         guard enabled || manual else { return record("DM alerts are off") }
         guard let count = await Self.probeUnread() else {
             return record("Couldn't read your inbox. Are you logged in?")
@@ -117,6 +127,21 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
         let safariVersion = UIDevice.current.systemVersion
             .split(separator: ".").prefix(2).joined(separator: ".")
         config.applicationNameForUserAgent = "Version/\(safariVersion) Mobile/15E148 Safari/604.1"
+        // The same protection as Lumen's tabs: the fingerprint shield and,
+        // when it's on, the tracking blocker.
+        if let url = Bundle.main.url(forResource: "shield", withExtension: "js"),
+           let source = try? String(contentsOf: url, encoding: .utf8) {
+            config.userContentController.addUserScript(
+                WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        if UserDefaults.standard.object(forKey: "lumen.block") as? Bool ?? true {
+            let list: WKContentRuleList? = await withCheckedContinuation { continuation in
+                WKContentRuleListStore.default().lookUpContentRuleList(forIdentifier: "lumen-tracking") { list, _ in
+                    continuation.resume(returning: list)
+                }
+            }
+            if let list = list { config.userContentController.add(list) }
+        }
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         webView.load(URLRequest(url: URL(string: "https://www.instagram.com/direct/inbox/")!))
 
