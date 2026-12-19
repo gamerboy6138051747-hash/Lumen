@@ -54,6 +54,8 @@ struct InstagramWebView: UIViewRepresentable {
         private var activeID = "home"
         private var ruleList: WKContentRuleList?
         private var didReportLoaded = false
+        /// Status bar height above the full-screen reels page.
+        private var reelsTop: CGFloat = 0
         private var lastMoreReels = Date.distantPast
         private var actQueue: [(code: String, kind: String, want: Bool)] = []
         private var actBusy = false
@@ -151,6 +153,7 @@ struct InstagramWebView: UIViewRepresentable {
                 // Reels fill the screen: from behind the status bar down to the
                 // home indicator. The menu bar hides here; swipe sideways to leave.
                 let top = container?.window?.safeAreaInsets.top ?? 0
+                reelsTop = top
                 webView.frame = CGRect(x: 0, y: -top, width: bounds.width,
                                        height: bounds.height + top)
                 webView.allowsBackForwardNavigationGestures = false
@@ -412,6 +415,10 @@ struct InstagramWebView: UIViewRepresentable {
                 webView.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
             }
             if id == "dm" { pushInbox() }
+            if id == "reels" {
+                // Reel controls sit just below the status bar.
+                webView.evaluateJavaScript("document.documentElement.style.setProperty('--lumen-top', '\(Int(reelsTop))px')")
+            }
             guard !didReportLoaded else { return }
             didReportLoaded = true
             page.pageLoaded = true
