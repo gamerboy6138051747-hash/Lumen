@@ -19,10 +19,17 @@ targets:
     sources:
       - Sources
       - Resources
+    info:
+      path: Lumen-Info.plist
+      properties:
+        CFBundleDisplayName: Lumen
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.lumenapp.igrefresh]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lumenapp.ios
         INFOPLIST_KEY_CFBundleDisplayName: Lumen
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
 schemes:
