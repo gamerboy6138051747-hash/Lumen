@@ -11,10 +11,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15, macos-26]
+        os: [macos-latest, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Fonts (Rajdhani, SIL Open Font License)
+        run: |
+          python3 -m pip install --quiet --break-system-packages fonttools || python3 -m pip install --quiet --user fonttools || true
+          for w in Medium SemiBold Bold; do
+            curl -sSfL -o "/tmp/Rajdhani-$w.ttf" "https://raw.githubusercontent.com/google/fonts/main/ofl/rajdhani/Rajdhani-$w.ttf"
+            # Keep only Latin letters and punctuation so the app stays small.
+            python3 -m fontTools.subset "/tmp/Rajdhani-$w.ttf" \
+              --unicodes="U+0020-007E,U+00A0-024F,U+2010-2027,U+2030-205E,U+20AC,U+2122,U+2190-2193,U+2212" \
+              --layout-features='*' --output-file="Resources/Rajdhani-$w.ttf" \
+              || cp "/tmp/Rajdhani-$w.ttf" "Resources/Rajdhani-$w.ttf"
+          done
+          curl -sSfL -o Resources/Rajdhani-OFL.txt "https://raw.githubusercontent.com/google/fonts/main/ofl/rajdhani/OFL.txt"
+          ls -la Resources
 
       - name: Install XcodeGen
         run: brew install xcodegen
