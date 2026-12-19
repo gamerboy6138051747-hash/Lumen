@@ -736,12 +736,16 @@
     if (mainVideo() === pausedVid) pausedVid.pause(); else pausedVid = null;
   }, true);
   // Auto-scroll: when the reel on screen reaches its end, move to the next.
-  var autoVid = null, autoT = 0, autoAt = 0, stallAt = 0;
+  var autoVid = null, autoT = 0, autoAt = 0, stallAt = 0, lastSheet = false;
   setInterval(function () {
     if (!active || !root.classList.contains('lumen-reels')) return;
     var vid = mainVideo();
     if (pausedVid && vid !== pausedVid) pausedVid = null;
     syncPauseIcon();
+    // Tell the app whether a comment or share sheet is open, so its tab swipe
+    // can decide instantly without asking this busy page.
+    var sheetNow = dialogOpen();
+    if (sheetNow !== lastSheet) { lastSheet = sheetNow; post({ type: 'sheet', open: sheetNow }); }
     // Reels play on their own: restart one Instagram left paused (unless you
     // paused it, or a comment or share sheet is open).
     if (vid && vid.paused && vid !== pausedVid && document.visibilityState === 'visible' && !dialogOpen()) {
