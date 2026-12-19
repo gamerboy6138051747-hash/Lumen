@@ -767,14 +767,15 @@
   window.__lumenCanSwipe = function (x, y) {
     var p = location.pathname;
     if (p.indexOf('/direct/t/') === 0 || p.indexOf('/stories/') === 0) return false;
-    if (dialogOpen()) return false;
     var ae = document.activeElement;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return false;
     for (var n = document.elementFromPoint(x, y), d = 0; n && n !== document.body && d < 25; n = n.parentElement, d++) {
       if (n.id === 'lumen-reelbar') return false;
+      // A sheet under your finger (comments, share) keeps the swipe.
+      if (n.getAttribute && n.getAttribute('role') === 'dialog') return false;
       if (n.tagName === 'ARTICLE' && n.querySelector('[aria-label="Next"], [aria-label="Go back"]')) return false;
       var cs = getComputedStyle(n);
-      if (/(auto|scroll)/.test(cs.overflowX) && n.scrollWidth > n.clientWidth + 4) return false;
+      if (/(auto|scroll)/.test(cs.overflowX) && n.scrollWidth > n.clientWidth + 24 && n.clientWidth > 120) return false;
     }
     return true;
   };
