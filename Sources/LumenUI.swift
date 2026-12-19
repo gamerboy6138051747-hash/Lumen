@@ -2,10 +2,46 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-// MARK: - Settings
+// MARK: - Theme and accent
+
+enum LumenTheme: String, CaseIterable, Identifiable {
+    case lumen, override
+
+    var id: String { rawValue }
+    var name: String { self == .lumen ? "Lumen" : "Override" }
+    var isOverride: Bool { self == .override }
+
+    /// Charcoal for Override, pure black for Lumen.
+    var background: Color {
+        isOverride ? Color(red: 0.047, green: 0.055, blue: 0.063) : Color.black
+    }
+
+    /// Headings: rounded for Lumen, tall condensed caps for Override.
+    func display(_ size: CGFloat) -> Font {
+        isOverride ? .custom("DINCondensed-Bold", size: size * 1.18) : .system(size: size, weight: .bold, design: .rounded)
+    }
+
+    /// Body text: rounded for Lumen, condensed sans for Override.
+    func body(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        guard isOverride else { return .system(size: size, weight: weight, design: .rounded) }
+        let face: String
+        switch weight {
+        case .bold, .heavy, .black: face = "AvenirNextCondensed-Bold"
+        case .semibold: face = "AvenirNextCondensed-DemiBold"
+        case .medium: face = "AvenirNextCondensed-Medium"
+        default: face = "AvenirNextCondensed-Regular"
+        }
+        return .custom(face, size: size * 1.06)
+    }
+
+    /// Override labels are caps with wide tracking.
+    func label(_ text: String) -> String {
+        isOverride ? text.uppercased() : text
+    }
+}
 
 enum Accent: String, CaseIterable, Identifiable {
-    case violet, ice, rose, mint, graphite
+    case violet, teal, ice, rose, mint, graphite
 
     var id: String { rawValue }
     var name: String { rawValue.capitalized }
@@ -13,6 +49,7 @@ enum Accent: String, CaseIterable, Identifiable {
     private var rgb: [Double] {
         switch self {
         case .violet: return [124, 107, 255]
+        case .teal: return [0, 196, 214]
         case .ice: return [86, 176, 255]
         case .rose: return [255, 99, 146]
         case .mint: return [54, 208, 150]
@@ -23,6 +60,7 @@ enum Accent: String, CaseIterable, Identifiable {
     private var lightRGB: [Double] {
         switch self {
         case .violet: return [167, 155, 255]
+        case .teal: return [118, 232, 244]
         case .ice: return [150, 208, 255]
         case .rose: return [255, 158, 190]
         case .mint: return [128, 232, 190]
@@ -41,6 +79,7 @@ final class LumenSettings: ObservableObject {
     static let shared = LumenSettings()
     private let store = UserDefaults.standard
 
+    @Published var theme: LumenTheme { didSet { store.set(theme.rawValue, forKey: "lumen.theme") } }
     @Published var accent: Accent { didSet { store.set(accent.rawValue, forKey: "lumen.accent") } }
     @Published var focus: Bool { didSet { store.set(focus, forKey: "lumen.focus") } }
     @Published var cardFeed: Bool { didSet { store.set(cardFeed, forKey: "lumen.cards") } }
@@ -49,6 +88,7 @@ final class LumenSettings: ObservableObject {
 
     private init() {
         let d = UserDefaults.standard
+        theme = LumenTheme(rawValue: d.string(forKey: "lumen.theme") ?? "") ?? .lumen
         accent = Accent(rawValue: d.string(forKey: "lumen.accent") ?? "") ?? .violet
         focus = d.bool(forKey: "lumen.focus")
         cardFeed = d.object(forKey: "lumen.cards") as? Bool ?? true
@@ -57,7 +97,7 @@ final class LumenSettings: ObservableObject {
     }
 }
 
-// MARK: - Glass
+// MARK: - Surfaces
 
 extension View {
     /// Liquid Glass on iOS 26, frosted material before that.
@@ -68,6 +108,100 @@ extension View {
         } else {
             self.background(.ultraThinMaterial, in: shape)
                 .overlay(shape.stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+        }
+    }
+
+    /// Glass in Lumen; a charcoal panel with corner brackets in Override.
+    func themedPanel<S: Shape>(_ shape: S) -> some View {
+        modifier(ThemedPanel(shape: shape))
+    }
+}
+
+/// Four L-shaped corners, the Override frame.
+struct CornerBrackets: Shape {
+    var length: CGFloat = 8
+
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let l = min(length, r.width / 3, r.height / 3)
+        p.move(to: CGPoint(x: r.minX, y: r.minY + l))
+        p.addLine(to: CGPoint(x: r.minX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX + l, y: r.minY))
+        p.move(to: CGPoint(x: r.maxX - l, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.minY + l))
+        p.move(to: CGPoint(x: r.maxX, y: r.maxY - l))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - l, y: r.maxY))
+        p.move(to: CGPoint(x: r.minX + l, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.maxY - l))
+        return p
+    }
+}
+
+struct ThemedPanel<S: Shape>: ViewModifier {
+    let shape: S
+    @EnvironmentObject var settings: LumenSettings
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if settings.theme.isOverride {
+            content
+                .background(Rectangle().fill(Color(red: 0.07, green: 0.08, blue: 0.09).opacity(0.94)))
+                .overlay(Rectangle().stroke(Color.white.opacity(0.1), lineWidth: 1))
+                .overlay(CornerBrackets().stroke(settings.accent.color, lineWidth: 1.5))
+        } else {
+            content.lumenGlass(in: shape)
+        }
+    }
+}
+
+/// Faint scanline texture for Override.
+struct Scanlines: View {
+    var body: some View {
+        Canvas { context, size in
+            var y: CGFloat = 0
+            while y < size.height {
+                context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1)),
+                             with: .color(Color.white.opacity(0.03)))
+                y += 3
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+}
+
+/// A short horizontal-slice glitch when switching sections in Override.
+struct GlitchFlash: View {
+    let trigger: String
+    @EnvironmentObject var settings: LumenSettings
+    @State private var on = false
+    @State private var seed = 0
+
+    var body: some View {
+        Canvas { context, size in
+            guard on else { return }
+            var generator = SystemRandomNumberGenerator()
+            for i in 0..<8 {
+                let height = CGFloat(Int.random(in: 2...14, using: &generator))
+                let y = CGFloat(Int.random(in: 0...max(1, Int(size.height)), using: &generator))
+                let shift = CGFloat(Int.random(in: -36...36, using: &generator))
+                let tint = i % 3 == 0 ? Color(red: 1, green: 0.25, blue: 0.35) : (i % 2 == 0 ? settings.accent.color : Color.white)
+                context.fill(Path(CGRect(x: shift, y: y, width: size.width, height: height)),
+                             with: .color(tint.opacity(0.16)))
+            }
+            _ = seed
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .onChange(of: trigger) { _ in
+            guard settings.theme.isOverride else { return }
+            seed += 1
+            on = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { seed += 1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { on = false }
         }
     }
 }
@@ -99,10 +233,6 @@ struct NativeTabBar: View {
         return list
     }
 
-    private func isActive(_ tab: Tab) -> Bool {
-        tab.id == page.activeTab
-    }
-
     var body: some View {
         HStack(spacing: 10) {
             HStack(spacing: 0) {
@@ -121,11 +251,11 @@ struct NativeTabBar: View {
             }
             .padding(.horizontal, 6)
             .frame(height: 58)
-            .lumenGlass(in: Capsule())
+            .themedPanel(Capsule())
 
             RingButton()
                 .frame(width: 58, height: 58)
-                .lumenGlass(in: Circle())
+                .themedPanel(Circle())
         }
         .padding(.horizontal, 16)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: settings.focus)
@@ -133,54 +263,79 @@ struct NativeTabBar: View {
 
     @ViewBuilder
     private func icon(for tab: Tab) -> some View {
-        let active = isActive(tab)
-        if tab.id == "me", let avatar = page.avatarURL {
-            AsyncImage(url: avatar) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                Color.white.opacity(0.15)
-            }
-            .frame(width: 27, height: 27)
-            .clipShape(Circle())
-            .overlay(Circle().strokeBorder(active ? settings.accent.lightColor : Color.clear, lineWidth: 2))
-        } else {
-            Image(systemName: active ? tab.iconOn : tab.icon)
-                .font(.system(size: 20, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? settings.accent.lightColor : Color.white.opacity(0.9))
-                .shadow(color: active ? settings.accent.color.opacity(0.6) : Color.clear, radius: 6)
-                .overlay(alignment: .topTrailing) {
-                    if tab.id == "dm" && page.dmBadge > 0 {
-                        Text("\(min(page.dmBadge, 99))")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(settings.accent.color))
-                            .offset(x: 10, y: -7)
-                    }
+        let active = tab.id == page.activeTab
+        let override = settings.theme.isOverride
+        VStack(spacing: 4) {
+            if tab.id == "me", let avatar = page.avatarURL {
+                AsyncImage(url: avatar) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.white.opacity(0.15)
                 }
+                .frame(width: 27, height: 27)
+                .clipShape(override ? AnyShape(Rectangle()) : AnyShape(Circle()))
+                .overlay((override ? AnyShape(Rectangle()) : AnyShape(Circle()))
+                    .stroke(active ? settings.accent.lightColor : Color.clear, lineWidth: 2))
+            } else {
+                Image(systemName: active ? tab.iconOn : tab.icon)
+                    .font(.system(size: 20, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? settings.accent.lightColor : Color.white.opacity(0.9))
+                    .shadow(color: active ? settings.accent.color.opacity(0.6) : Color.clear, radius: 6)
+                    .overlay(alignment: .topTrailing) {
+                        if tab.id == "dm" && page.dmBadge > 0 {
+                            Text("\(min(page.dmBadge, 99))")
+                                .font(settings.theme.body(10, .bold))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(override ? AnyShape(Rectangle()) : AnyShape(Capsule()))
+                                .foregroundColor(settings.accent.color)
+                                .background((override ? AnyShape(Rectangle()) : AnyShape(Capsule())).fill(settings.accent.color))
+                                .offset(x: 10, y: -7)
+                        }
+                    }
+            }
+            if override {
+                Rectangle()
+                    .fill(active ? settings.accent.color : Color.clear)
+                    .frame(width: 16, height: 2)
+            }
         }
     }
 }
 
-/// The Lumen ring: tap for focus mode, long-press for settings.
+/// The ring (a diamond reticle in Override): tap for focus mode,
+/// long-press for settings.
 struct RingButton: View {
     @EnvironmentObject var page: PageModel
     @EnvironmentObject var settings: LumenSettings
 
     var body: some View {
         ZStack {
-            Circle()
-                .strokeBorder(settings.focus ? settings.accent.lightColor : Color.white.opacity(0.92), lineWidth: 2.2)
-                .frame(width: 24, height: 24)
-            Circle()
-                .fill(settings.accent.color)
-                .frame(width: 10, height: 10)
-                .shadow(color: settings.accent.color.opacity(0.9), radius: 6)
-                .scaleEffect(settings.focus ? 1 : 0.001)
+            if settings.theme.isOverride {
+                Rectangle()
+                    .stroke(settings.focus ? settings.accent.lightColor : Color.white.opacity(0.92), lineWidth: 1.8)
+                    .frame(width: 18, height: 18)
+                    .rotationEffect(.degrees(45))
+                Rectangle()
+                    .fill(settings.accent.color)
+                    .frame(width: 7, height: 7)
+                    .rotationEffect(.degrees(45))
+                    .shadow(color: settings.accent.color.opacity(0.9), radius: 6)
+                    .scaleEffect(settings.focus ? 1 : 0.001)
+            } else {
+                Circle()
+                    .strokeBorder(settings.focus ? settings.accent.lightColor : Color.white.opacity(0.92), lineWidth: 2.2)
+                    .frame(width: 24, height: 24)
+                Circle()
+                    .fill(settings.accent.color)
+                    .frame(width: 10, height: 10)
+                    .shadow(color: settings.accent.color.opacity(0.9), radius: 6)
+                    .scaleEffect(settings.focus ? 1 : 0.001)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Circle())
+        .contentShape(Rectangle())
         .onTapGesture {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) {
@@ -208,18 +363,35 @@ struct SettingsSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Theme") {
+                    Picker("Theme", selection: Binding(
+                        get: { settings.theme },
+                        set: { newTheme in
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            settings.theme = newTheme
+                            if newTheme.isOverride && settings.accent == .violet { settings.accent = .teal }
+                            if !newTheme.isOverride && settings.accent == .teal { settings.accent = .violet }
+                        })) {
+                        ForEach(LumenTheme.allCases) { theme in
+                            Text(theme.name).tag(theme)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
                 Section("Accent") {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         ForEach(Accent.allCases) { accent in
                             Button {
                                 UISelectionFeedbackGenerator().selectionChanged()
                                 withAnimation(.easeInOut(duration: 0.2)) { settings.accent = accent }
                             } label: {
-                                Circle()
+                                (settings.theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Circle()))
                                     .fill(accent.color)
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 32, height: 32)
                                     .padding(4)
-                                    .overlay(Circle().strokeBorder(Color.white, lineWidth: settings.accent == accent ? 2 : 0))
+                                    .overlay((settings.theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Circle()))
+                                        .stroke(Color.white, lineWidth: settings.accent == accent ? 2 : 0))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(accent.name)
@@ -263,8 +435,11 @@ struct SettingsSheet: View {
                     Text([status, warnings].filter { !$0.isEmpty }.joined(separator: "\n\n"))
                 }
             }
+            .font(settings.theme.body(16))
             .tint(settings.accent.color)
-            .navigationTitle("Lumen")
+            .scrollContentBackground(settings.theme.isOverride ? .hidden : .automatic)
+            .background(settings.theme.isOverride ? LumenTheme.override.background : Color.clear)
+            .navigationTitle(settings.theme.label("Lumen"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -303,6 +478,18 @@ struct SettingsSheet: View {
 // MARK: - Splash
 
 struct SplashView: View {
+    @EnvironmentObject var settings: LumenSettings
+
+    var body: some View {
+        if settings.theme.isOverride {
+            OverrideSplash()
+        } else {
+            LumenSplash()
+        }
+    }
+}
+
+struct LumenSplash: View {
     @EnvironmentObject var settings: LumenSettings
     @State private var drawn: CGFloat = 0
     @State private var pulse = false
@@ -345,6 +532,53 @@ struct SplashView: View {
     }
 }
 
+struct OverrideSplash: View {
+    @EnvironmentObject var settings: LumenSettings
+    @State private var jitter = false
+    @State private var typed = 0
+    private let line = "ESTABLISHING SECURE LINK"
+
+    private func logo(_ color: Color) -> some View {
+        Text("LUMEN")
+            .font(.custom("DINCondensed-Bold", size: 66))
+            .tracking(8)
+            .foregroundStyle(color)
+    }
+
+    var body: some View {
+        ZStack {
+            LumenTheme.override.background.ignoresSafeArea()
+            Scanlines()
+            CornerBrackets(length: 18)
+                .stroke(settings.accent.color.opacity(0.85), lineWidth: 1.5)
+                .frame(width: 250, height: 176)
+            VStack(spacing: 12) {
+                ZStack {
+                    logo(settings.accent.color.opacity(0.75)).offset(x: jitter ? -3 : 2)
+                    logo(Color(red: 1, green: 0.25, blue: 0.35).opacity(0.5)).offset(x: jitter ? 3 : -2)
+                    logo(Color.white)
+                }
+                Text(String(line.prefix(typed)) + (typed < line.count ? "_" : ""))
+                    .font(.custom("AvenirNextCondensed-Medium", size: 13))
+                    .tracking(3)
+                    .foregroundStyle(Color.white.opacity(0.7))
+                    .frame(height: 16)
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.white.opacity(0.1)).frame(width: 150, height: 2)
+                    Rectangle().fill(settings.accent.color)
+                        .frame(width: 150 * CGFloat(typed) / CGFloat(line.count), height: 2)
+                }
+            }
+        }
+        .onAppear {
+            withAnimation(.linear(duration: 0.12).repeatForever(autoreverses: true)) { jitter = true }
+            Timer.scheduledTimer(withTimeInterval: 0.045, repeats: true) { timer in
+                if typed < line.count { typed += 1 } else { timer.invalidate() }
+            }
+        }
+    }
+}
+
 // MARK: - Offline
 
 struct OfflineView: View {
@@ -352,39 +586,100 @@ struct OfflineView: View {
     @EnvironmentObject var settings: LumenSettings
 
     var body: some View {
+        let theme = settings.theme
         ZStack {
-            Color.black.ignoresSafeArea()
+            theme.background.ignoresSafeArea()
+            if theme.isOverride { Scanlines() }
             VStack(spacing: 16) {
                 ZStack {
-                    Circle()
-                        .strokeBorder(Color.white.opacity(0.25), style: StrokeStyle(lineWidth: 2, dash: [3, 6]))
-                        .frame(width: 84, height: 84)
+                    if theme.isOverride {
+                        CornerBrackets(length: 14).stroke(settings.accent.color, lineWidth: 1.5)
+                            .frame(width: 84, height: 84)
+                    } else {
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.25), style: StrokeStyle(lineWidth: 2, dash: [3, 6]))
+                            .frame(width: 84, height: 84)
+                    }
                     Image(systemName: "wifi.slash")
                         .font(.system(size: 26, weight: .light))
                         .foregroundStyle(Color.white.opacity(0.8))
                 }
-                Text("You're offline")
-                    .font(.system(size: 20, weight: .semibold, design: .rounded))
+                Text(theme.isOverride ? "SIGNAL LOST" : "You're offline")
+                    .font(theme.display(20))
                     .foregroundStyle(Color.white)
                 Text("Lumen reconnects by itself when you're back online.")
-                    .font(.system(size: 15, design: .rounded))
+                    .font(theme.body(15))
                     .foregroundStyle(Color.white.opacity(0.55))
                     .multilineTextAlignment(.center)
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     page.retry()
                 } label: {
-                    Text("Try again")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    Text(theme.label("Try again"))
+                        .font(theme.body(16, .semibold))
                         .foregroundStyle(Color.white)
                         .padding(.horizontal, 26)
                         .padding(.vertical, 12)
-                        .background(Capsule().fill(settings.accent.color))
+                        .background((theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Capsule())).fill(settings.accent.color))
                 }
                 .padding(.top, 8)
             }
             .padding(32)
         }
+    }
+}
+
+// MARK: - Loading and notices
+
+/// Shown over a tab while it loads for the first time.
+struct TabLoader: View {
+    @EnvironmentObject var settings: LumenSettings
+    @State private var spin = false
+
+    var body: some View {
+        ZStack {
+            settings.theme.background.ignoresSafeArea()
+            if settings.theme.isOverride {
+                VStack(spacing: 10) {
+                    Rectangle()
+                        .trim(from: 0, to: 0.6)
+                        .stroke(settings.accent.lightColor, lineWidth: 2)
+                        .frame(width: 24, height: 24)
+                        .rotationEffect(.degrees(spin ? 360 : 0))
+                        .animation(.linear(duration: 1.1).repeatForever(autoreverses: false), value: spin)
+                    Text("LOADING")
+                        .font(.custom("AvenirNextCondensed-Medium", size: 12))
+                        .tracking(3)
+                        .foregroundStyle(Color.white.opacity(0.6))
+                }
+            } else {
+                Circle()
+                    .trim(from: 0, to: 0.7)
+                    .stroke(settings.accent.lightColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .frame(width: 30, height: 30)
+                    .rotationEffect(.degrees(spin ? 360 : 0))
+                    .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spin)
+            }
+        }
+        .allowsHitTesting(false)
+        .onAppear { spin = true }
+    }
+}
+
+/// Small native notice (used where no web page is on screen).
+struct NoticeView: View {
+    let text: String
+    @EnvironmentObject var settings: LumenSettings
+
+    var body: some View {
+        Text(settings.theme.label(text))
+            .font(settings.theme.body(14, .semibold))
+            .tracking(settings.theme.isOverride ? 1.5 : 0)
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .themedPanel(Capsule())
+            .allowsHitTesting(false)
     }
 }
 
@@ -413,7 +708,7 @@ struct ZoomViewer: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.white)
                     .frame(width: 38, height: 38)
-                    .lumenGlass(in: Circle())
+                    .themedPanel(Circle())
             }
             .padding(.trailing, 18)
             .padding(.top, 8)
@@ -489,50 +784,9 @@ struct ZoomableImage: UIViewRepresentable {
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            // Swipe down (or up) at normal size closes the viewer.
             if scrollView.zoomScale <= 1.01 && abs(scrollView.contentOffset.y) > 110 {
                 onDismiss()
             }
         }
-    }
-}
-
-
-// MARK: - Loading and notices
-
-/// Shown over a tab while it loads for the first time.
-struct TabLoader: View {
-    @EnvironmentObject var settings: LumenSettings
-    @State private var spin = false
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            Circle()
-                .trim(from: 0, to: 0.7)
-                .stroke(settings.accent.lightColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .frame(width: 30, height: 30)
-                .rotationEffect(.degrees(spin ? 360 : 0))
-                .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spin)
-        }
-        .allowsHitTesting(false)
-        .onAppear { spin = true }
-    }
-}
-
-/// Small native notice capsule (used where no web page is on screen).
-struct NoticeView: View {
-    let text: String
-    @EnvironmentObject var settings: LumenSettings
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 14, weight: .semibold, design: .rounded))
-            .foregroundStyle(Color.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .lumenGlass(in: Capsule())
-            .overlay(Capsule().strokeBorder(settings.accent.color.opacity(0.45), lineWidth: 0.5))
-            .allowsHitTesting(false)
     }
 }
