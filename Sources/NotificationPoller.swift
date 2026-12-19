@@ -120,6 +120,23 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
             var t = (a.textContent || '').match(/\\d+/) || (a.getAttribute('aria-label') || '').match(/\\d+/);
             if (t) return parseInt(t[0], 10);
           }
+          // No count in the title or badge: count chats shown in bold (unread).
+          var rows = document.querySelectorAll('[role="button"]'), unread = 0, seen = 0;
+          for (var i = 0; i < rows.length; i++) {
+            var img = rows[i].querySelector('img');
+            if (!img || img.getBoundingClientRect().width < 36) continue;
+            var lines = (rows[i].innerText || '').split('\\n').filter(function (x) { return x.trim(); });
+            if (lines.length < 2) continue;
+            seen++;
+            var spans = rows[i].querySelectorAll('span');
+            for (var s = 0; s < spans.length; s++) {
+              if ((spans[s].textContent || '').trim() === lines[0].trim()) {
+                if (parseInt(getComputedStyle(spans[s]).fontWeight, 10) >= 600) unread++;
+                break;
+              }
+            }
+          }
+          if (seen > 0) return unread;
           return document.readyState === 'complete' ? -1 : -2;
         })()
         """
