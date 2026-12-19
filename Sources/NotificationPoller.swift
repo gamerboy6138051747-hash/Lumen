@@ -6,15 +6,15 @@ import BackgroundTasks
 
 /// DM alerts without Meta's push service.
 ///
-/// A wrapper app can't receive Instagram's real pushes (those go only to the
-/// official app), so Lumen asks Instagram's inbox endpoint with your own
-/// session cookies and posts a local notification for each new message.
-/// It runs when you open the app and whenever iOS grants background refresh
-/// (iOS decides how often, usually every 15 minutes to a few hours).
+/// Instagram's website no longer has an inbox address to ask: it learns about
+/// new messages over a live connection while its messages page is open. So
+/// Lumen opens that page invisibly (with your existing login, on this phone)
+/// and reads the unread count the page itself shows. This runs when you open
+/// Lumen and whenever iOS grants background refresh (iOS decides how often).
 final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationPoller()
 
-    /// Opens a path in the web view when a notification is tapped.
+    /// Opens a path in Lumen when a notification is tapped.
     var onOpenPath: ((String) -> Void)? {
         didSet {
             if let path = pendingPath, let open = onOpenPath {
@@ -26,30 +26,10 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
     private var pendingPath: String?
 
     private let taskID = "com.lumenapp.igrefresh"
-    private let inboxURL = URL(string: "https://www.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&limit=10")!
-    // Instagram's own public web client id; the API expects it.
-    private let appID = "936619743392459"
     private let defaults = UserDefaults.standard
-
-    private var userAgent: String {
-        // Saved by the web view after each page load, so it always matches Safari on this iPhone.
-        defaults.string(forKey: "lumenUserAgent")
-            ?? "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
-    }
 
     private var enabled: Bool {
         defaults.object(forKey: "lumen.dmAlerts") as? Bool ?? true
-    }
-
-    private struct Session {
-        let cookie: String
-        let csrf: String?
-    }
-
-    private struct Fresh {
-        let thread: String
-        let title: String
-        let body: String
     }
 
     func bootstrap() {
@@ -83,87 +63,32 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    // MARK: Polling
+    /// Unread count reported by the open app (the native tab bar badge).
+    func noteUnread(_ count: Int) {
+        defaults.set(count, forKey: "lumen.lastUnseen")
+        Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
+    }
 
     @discardableResult
     func poll(manual: Bool = false) async -> String {
         guard enabled || manual else { return record("DM alerts are off") }
-        guard let session = await instagramSession() else {
-            return record("Not logged in to Instagram in Lumen")
+        guard let count = await Self.probeUnread() else {
+            return record("Couldn't read your inbox. Are you logged in?")
         }
-
-        var request = URLRequest(url: inboxURL)
-        request.httpShouldHandleCookies = false
-        request.setValue(session.cookie, forHTTPHeaderField: "Cookie")
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(appID, forHTTPHeaderField: "X-IG-App-ID")
-        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
-        request.setValue("https://www.instagram.com/direct/inbox/", forHTTPHeaderField: "Referer")
-        if let csrf = session.csrf {
-            request.setValue(csrf, forHTTPHeaderField: "X-CSRFToken")
-        }
-
-        guard let result = try? await URLSession.shared.data(for: request) else {
-            return record("Couldn't reach Instagram")
-        }
-        let status = (result.1 as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200,
-              let json = try? JSONSerialization.jsonObject(with: result.0) as? [String: Any] else {
-            return record("Instagram answered \(status)")
-        }
-
-        let inbox = json["inbox"] as? [String: Any] ?? [:]
-        let unseen = Self.int(inbox["unseen_count"]) ?? Self.int(json["unseen_count"]) ?? 0
-        let threads = inbox["threads"] as? [[String: Any]] ?? []
-        let viewer = json["viewer"] as? [String: Any]
-        let me = Self.string(viewer?["pk"]) ?? Self.string(viewer?["pk_id"])
-
-        var lastSeen = defaults.dictionary(forKey: "lumen.lastItems") as? [String: String] ?? [:]
-        let firstRun = lastSeen.isEmpty
-        var fresh: [Fresh] = []
-
-        for thread in threads {
-            guard let threadID = Self.string(thread["thread_id"]) else { continue }
-            let item = (thread["last_permanent_item"] as? [String: Any])
-                ?? (thread["items"] as? [[String: Any]])?.first
-                ?? [:]
-            guard let itemID = Self.string(item["item_id"]) else { continue }
-            if lastSeen[threadID] == itemID { continue }
-            lastSeen[threadID] = itemID
-            let sender = Self.string(item["user_id"])
-            if firstRun || (me != nil && sender == me) { continue }
-            fresh.append(Fresh(thread: threadID, title: Self.title(of: thread), body: Self.preview(of: item)))
-        }
-        defaults.set(lastSeen, forKey: "lumen.lastItems")
-
+        let last = defaults.integer(forKey: "lumen.lastUnseen")
+        defaults.set(count, forKey: "lumen.lastUnseen")
         let center = UNUserNotificationCenter.current()
-        for message in fresh.prefix(5) {
-            let content = UNMutableNotificationContent()
-            content.title = message.title
-            content.body = message.body
-            content.sound = .default
-            content.threadIdentifier = message.thread
-            content.userInfo = ["path": "/direct/t/\(message.thread)/"]
-            try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
-        }
-
-        // Fallback if Instagram changes the thread format: alert on the unread count.
-        let lastUnseen = defaults.integer(forKey: "lumen.lastUnseen")
-        defaults.set(unseen, forKey: "lumen.lastUnseen")
-        if threads.isEmpty, unseen > lastUnseen {
+        if count > last {
             let content = UNMutableNotificationContent()
             content.title = "Instagram"
-            content.body = unseen == 1 ? "1 unread chat" : "\(unseen) unread chats"
+            content.body = count == 1 ? "You have 1 unread chat" : "You have \(count) unread chats"
             content.sound = .default
+            content.threadIdentifier = "lumen.dms"
             content.userInfo = ["path": "/direct/inbox/"]
-            try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            try? await center.add(UNNotificationRequest(identifier: "lumen.dms", content: content, trigger: nil))
         }
-        try? await center.setBadgeCount(unseen)
-
-        if fresh.isEmpty {
-            return record("No new messages, \(unseen) unread")
-        }
-        return record(fresh.count == 1 ? "1 new message" : "\(fresh.count) new messages")
+        try? await center.setBadgeCount(count)
+        return record(count == 0 ? "No unread messages" : (count == 1 ? "1 unread chat" : "\(count) unread chats"))
     }
 
     private func record(_ text: String) -> String {
@@ -175,54 +100,39 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
         return line
     }
 
+    /// Opens Instagram's messages page invisibly and reads its unread count.
     @MainActor
-    private func instagramSession() async -> Session? {
-        await withCheckedContinuation { continuation in
-            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-                let ig = cookies.filter { $0.domain.contains("instagram.com") }
-                guard ig.contains(where: { $0.name == "sessionid" }) else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let header = ig.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-                let csrf = ig.first(where: { $0.name == "csrftoken" })?.value
-                continuation.resume(returning: Session(cookie: header, csrf: csrf))
-            }
+    private static func probeUnread() async -> Int? {
+        let config = WKWebViewConfiguration()
+        let safariVersion = UIDevice.current.systemVersion
+            .split(separator: ".").prefix(2).joined(separator: ".")
+        config.applicationNameForUserAgent = "Version/\(safariVersion) Mobile/15E148 Safari/604.1"
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        webView.load(URLRequest(url: URL(string: "https://www.instagram.com/direct/inbox/")!))
+
+        // -2: still loading, -1: loaded with no unread marker yet, n: unread count.
+        let script = """
+        (function () {
+          var m = document.title.match(/^\\((\\d+)\\)/);
+          if (m) return parseInt(m[1], 10);
+          var a = document.querySelector('a[href="/direct/inbox/"]');
+          if (a) {
+            var t = (a.textContent || '').match(/\\d+/) || (a.getAttribute('aria-label') || '').match(/\\d+/);
+            if (t) return parseInt(t[0], 10);
+          }
+          return document.readyState === 'complete' ? -1 : -2;
+        })()
+        """
+        defer { webView.stopLoading() }
+        for attempt in 0..<24 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return nil }
+            if let path = webView.url?.path, path.hasPrefix("/accounts/login") { return nil }
+            let value = (try? await webView.evaluateJavaScript(script)) as? Int ?? -2
+            if value >= 0 { return value }
+            if value == -1 && attempt >= 16 { return 0 }
         }
-    }
-
-    // MARK: Parsing helpers
-
-    private static func string(_ value: Any?) -> String? {
-        if let s = value as? String { return s }
-        if let n = value as? NSNumber { return n.stringValue }
         return nil
-    }
-
-    private static func int(_ value: Any?) -> Int? {
-        (value as? NSNumber)?.intValue
-    }
-
-    private static func title(of thread: [String: Any]) -> String {
-        if let title = thread["thread_title"] as? String, !title.isEmpty { return title }
-        if let users = thread["users"] as? [[String: Any]],
-           let name = users.first?["username"] as? String { return name }
-        return "Instagram"
-    }
-
-    private static func preview(of item: [String: Any]) -> String {
-        switch item["item_type"] as? String ?? "" {
-        case "text": return (item["text"] as? String) ?? "New message"
-        case "media": return "Sent a photo"
-        case "voice_media": return "Sent a voice message"
-        case "clip", "xma_clip": return "Sent a reel"
-        case "media_share", "xma_media_share": return "Sent a post"
-        case "reel_share", "story_share", "xma_story_share": return "Replied to your story"
-        case "like": return "\u{2764}\u{FE0F}"
-        case "animated_media": return "Sent a GIF"
-        case "link": return "Sent a link"
-        default: return "New message"
-        }
     }
 
     // MARK: Notification delegate
@@ -230,7 +140,7 @@ final class NotificationPoller: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        // Lumen is open, so Instagram is already on screen.
+        // Lumen is open, so the badge on the Messages tab already shows it.
         completionHandler([])
     }
 
