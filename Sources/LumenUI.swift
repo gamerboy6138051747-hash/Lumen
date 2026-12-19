@@ -100,11 +100,7 @@ struct NativeTabBar: View {
     }
 
     private func isActive(_ tab: Tab) -> Bool {
-        switch tab.id {
-        case "home": return page.path == "/"
-        case "dm": return page.path.hasPrefix("/direct/")
-        default: return page.path.hasPrefix(tab.path)
-        }
+        tab.id == page.activeTab
     }
 
     var body: some View {
@@ -113,7 +109,7 @@ struct NativeTabBar: View {
                 ForEach(tabs) { tab in
                     Button {
                         UISelectionFeedbackGenerator().selectionChanged()
-                        page.go(tab.path)
+                        page.selectTab(tab.id, path: tab.path)
                     } label: {
                         icon(for: tab)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -498,5 +494,45 @@ struct ZoomableImage: UIViewRepresentable {
                 onDismiss()
             }
         }
+    }
+}
+
+
+// MARK: - Loading and notices
+
+/// Shown over a tab while it loads for the first time.
+struct TabLoader: View {
+    @EnvironmentObject var settings: LumenSettings
+    @State private var spin = false
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            Circle()
+                .trim(from: 0, to: 0.7)
+                .stroke(settings.accent.lightColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .frame(width: 30, height: 30)
+                .rotationEffect(.degrees(spin ? 360 : 0))
+                .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spin)
+        }
+        .allowsHitTesting(false)
+        .onAppear { spin = true }
+    }
+}
+
+/// Small native notice capsule (used where no web page is on screen).
+struct NoticeView: View {
+    let text: String
+    @EnvironmentObject var settings: LumenSettings
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 14, weight: .semibold, design: .rounded))
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .lumenGlass(in: Capsule())
+            .overlay(Capsule().strokeBorder(settings.accent.color.opacity(0.45), lineWidth: 0.5))
+            .allowsHitTesting(false)
     }
 }
