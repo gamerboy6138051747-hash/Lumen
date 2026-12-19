@@ -99,14 +99,6 @@ struct InstagramWebView: UIViewRepresentable {
 
             page.onSelectTab = { [weak self] id, path in self?.select(id, path: path) }
             page.onOpen = { [weak self] url in self?.open(url) }
-            page.onMoreReels = { [weak self] in self?.moreReels() }
-            page.onAct = { [weak self] code, kind, want in self?.queueAct(code, kind, want) }
-            page.onOpenChat = { [weak self] path in self?.makeChat(path: path) ?? WKWebView() }
-            page.onInboxView = { [weak self] json in
-                self?.tabs["dm"]?.evaluateJavaScript("window.__lumenInboxView && window.__lumenInboxView(\(json))")
-            }
-            page.onOpenRow = { [weak self] title in self?.openRow(title) }
-            page.onReelMoved = { [weak self] index in self?.reelMoved(index) }
             page.onInboxMore = { [weak self] in
                 self?.tabs["dm"]?.evaluateJavaScript("window.__lumenInboxMore && window.__lumenInboxMore()")
             }
@@ -117,6 +109,8 @@ struct InstagramWebView: UIViewRepresentable {
             NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
                                                    name: UIApplication.didReceiveMemoryWarningNotification,
                                                    object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(inboxChanged),
+                                                   name: InboxStore.didChange, object: nil)
 
             applyBlocking(settings.blockTracking) { [weak self] in
                 guard let self = self else { return }
@@ -151,12 +145,10 @@ struct InstagramWebView: UIViewRepresentable {
             style(webView)
 
             if id == "reels" {
-                // The reels feeder stays in the window (so Instagram keeps
-                // loading) but invisible behind everything.
-                webView.alpha = 0.02
-                webView.isUserInteractionEnabled = false
-                container?.insertSubview(webView, at: 0)
-            } else {
+                // Leave room so the reel's caption and buttons clear the tab bar.
+                webView.frame.size.height -= 14
+            }
+            do {
                 let refresh = UIRefreshControl()
                 refresh.tintColor = LumenSettings.shared.accent.uiColor
                 refresh.addTarget(self, action: #selector(pullToRefresh(_:)), for: .valueChanged)
@@ -166,7 +158,9 @@ struct InstagramWebView: UIViewRepresentable {
                 // load older messages, not reload the tab.
                 observations.append(webView.observe(\.url, options: [.new]) { [weak self] view, _ in
                     guard let self = self else { return }
-                    let inDMs = view.url?.path.hasPrefix("/direct") ?? false
+                    let path = view.url?.path ?? ""
+                    // Chats and reels scroll inside the page: no pull-to-refresh there.
+                    let inDMs = path.hasPrefix("/direct") || path.hasPrefix("/reel")
                     view.scrollView.refreshControl = inDMs ? nil : self.refreshes[id]
                 })
                 webView.isHidden = true
@@ -190,24 +184,11 @@ struct InstagramWebView: UIViewRepresentable {
         // MARK: Tabs
 
         func select(_ id: String, path: String) {
-            if id == "reels" {
-                if activeID == "reels" {
-                    // Tapping Reels again starts a fresh batch, like the real app.
-                    refreshReels()
-                    return
-                }
-                ensureFeeder()
-                if activeID != "reels", let current = tabs[activeID] {
-                    current.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
-                }
-                activeID = "reels"
-                page.activeTab = "reels"
-                page.path = "/reels/"
-                page.tabLoading = false
+            if id == "reels", activeID == "reels", let reels = tabs["reels"] {
+                // Tapping Reels again loads a fresh batch, like the real app.
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                reels.load(URLRequest(url: URL(string: Self.base + "/reels/")!))
                 return
-            }
-            if activeID == "reels" {
-                page.webReelsView?.evaluateJavaScript("document.querySelectorAll('video').forEach(function (v) { v.pause(); })")
             }
             if id == activeID, let current = tabs[id], loaded.contains(id) {
                 // Tapping the open tab goes back to its top level, then scrolls up.
@@ -229,12 +210,12 @@ struct InstagramWebView: UIViewRepresentable {
             } else {
                 page.path = fallbackPath
             }
-            for (key, other) in tabs where key != id && key != "reels" {
+            for (key, other) in tabs where key != id {
                 other.isHidden = true
             }
             webView.isHidden = false
             container?.bringSubviewToFront(webView)
-            if previous != id, previous != "reels", let old = tabs[previous] {
+            if previous != id, let old = tabs[previous] {
                 old.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
             }
             webView.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(true)")
@@ -250,69 +231,26 @@ struct InstagramWebView: UIViewRepresentable {
             }
         }
 
-        private func ensureFeeder() {
-            guard tabs["reels"] == nil else { return }
-            _ = makeTab("reels", url: URL(string: Self.base + "/reels/?lumen_feeder=1")!)
+        /// Sends Lumen's pins, hidden chats and categories to the real inbox.
+        private func pushInbox() {
+            tabs["dm"]?.evaluateJavaScript("window.__lumenInboxState && window.__lumenInboxState(\(InboxStore.shared.stateJSON()))")
         }
 
-        private func moreReels() {
-            guard Date().timeIntervalSince(lastMoreReels) > 3 else { return }
-            lastMoreReels = Date()
-            ensureFeeder()
-            let countBefore = page.reels.count
-            tabs["reels"]?.evaluateJavaScript("window.__lumenReelMore && window.__lumenReelMore()")
-            // If Instagram still sends nothing new and you're at the end,
-            // hand over to Instagram's own reels right there, so scrolling
-            // never stops.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-                guard let self = self, self.page.reels.count == countBefore,
-                      self.page.reelIndex >= self.page.reels.count - 2,
-                      let last = self.page.reels.last?.code else { return }
-                self.page.startWebReels(from: last)
-            }
+        @objc private func inboxChanged() {
+            pushInbox()
         }
 
-        /// The hidden page follows the reel on screen, like your own
-        /// scrolling would, so Instagram keeps loading the next ones.
-        private func reelMoved(_ index: Int) {
-            tabs["reels"]?.evaluateJavaScript("window.__lumenReelSync && window.__lumenReelSync(\(index))")
-            if index + 6 >= page.reels.count { moreReels() }
-        }
-
-        /// Opens a chat from the real inbox by name (used by the pinned row).
-        private func openRow(_ title: String) {
+        /// Opens a pinned chat that isn't in the loaded part of the list.
+        private func openPinned(_ title: String) {
             guard let dm = tabs["dm"] else { return }
-            dm.evaluateJavaScript("window.__lumenOpenRow ? window.__lumenOpenRow(\(PageModel.jsString(title))) : 'missing'") { result, _ in
-                guard (result as? String) != "done" else { return }
-                let path: String
-                if let id = InboxStore.shared.threadIDs[title] {
-                    path = "/direct/t/\(id)/"
-                } else {
-                    let name = title.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? title
-                    path = "/direct/inbox/?lumen_open=\(name)"
-                }
-                if let url = URL(string: Self.base + path) { dm.load(URLRequest(url: url)) }
+            let path: String
+            if let id = InboxStore.shared.threadIDs[title] {
+                path = "/direct/t/\(id)/"
+            } else {
+                let name = title.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? title
+                path = "/direct/inbox/?lumen_open=\(name)"
             }
-        }
-
-        private func refreshReels() {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            page.webReelsView?.evaluateJavaScript("document.querySelectorAll('video').forEach(function (v) { v.pause(); })")
-            page.webReelsView = nil
-            page.reels = []
-            page.reelIndex = 0
-            ensureFeeder()
-            tabs["reels"]?.load(URLRequest(url: URL(string: Self.base + "/reels/?lumen_feeder=1")!))
-        }
-
-        /// A live page for one open chat window.
-        private func makeChat(path: String) -> WKWebView {
-            let webView = WKWebView(frame: container?.bounds ?? .zero, configuration: config)
-            style(webView)
-            if let url = URL(string: Self.base + path) {
-                webView.load(URLRequest(url: url))
-            }
-            return webView
+            if let url = URL(string: Self.base + path) { dm.load(URLRequest(url: url)) }
         }
 
         @objc private func memoryWarning() {
@@ -406,9 +344,10 @@ struct InstagramWebView: UIViewRepresentable {
             if id == activeID {
                 page.tabLoading = false
                 if page.offline { page.offline = false }
-            } else if id != "reels" {
+            } else {
                 webView.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
             }
+            if id == "dm" { pushInbox() }
             guard !didReportLoaded else { return }
             didReportLoaded = true
             page.pageLoaded = true
@@ -416,10 +355,6 @@ struct InstagramWebView: UIViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                 guard let self = self, self.page.loggedIn, self.tabs["dm"] == nil else { return }
                 _ = self.makeTab("dm", url: URL(string: Self.base + "/direct/inbox/")!)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                guard let self = self, self.page.loggedIn, !LumenSettings.shared.focus else { return }
-                self.ensureFeeder()
             }
         }
 
@@ -526,6 +461,16 @@ struct InstagramWebView: UIViewRepresentable {
                                        avatar: (d["avatar"] as? String).flatMap { URL(string: $0) },
                                        unread: d["unread"] as? Bool ?? false)
                 }
+            case "inboxHello":
+                pushInbox()
+            case "inboxCategory":
+                page.categoryPrompt = body["title"] as? String ?? ""
+            case "categoryMenu":
+                page.categoryMenu = body["name"] as? String
+            case "inboxHideAll":
+                InboxStore.shared.hideAll = body["on"] as? Bool ?? false
+            case "openPinned":
+                if let title = body["title"] as? String { openPinned(title) }
             case "rowMenu":
                 guard let title = body["title"] as? String else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -577,7 +522,7 @@ struct InstagramWebView: UIViewRepresentable {
         }
 
         private func updateChrome(_ body: [String: Any], from sender: WKWebView?) {
-            guard let sender = sender, sender !== tabs["reels"] else { return }
+            guard let sender = sender else { return }
             if (body["loggedIn"] as? Bool) == true, !page.loggedIn { page.loggedIn = true }
             if let user = body["username"] as? String, !user.isEmpty, page.username != user {
                 page.username = user
