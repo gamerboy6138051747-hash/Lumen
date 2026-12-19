@@ -29,8 +29,10 @@ struct ContentView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
+            // The page sits inside the safe area so nothing hides under the
+            // notch or home indicator; the black behind fills those strips.
             InstagramWebView(pageModel: pageModel)
-                .ignoresSafeArea()
+                .ignoresSafeArea(.keyboard)
 
             if !pageModel.pageLoaded {
                 SplashView()
