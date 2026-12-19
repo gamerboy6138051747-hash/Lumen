@@ -307,6 +307,9 @@
     '  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);',
     '  transition: background-color .2s ease, transform .15s ease; }',
     '#lumen-reelbar button:active { transform: scale(0.9); }',
+    // While a share or comment sheet is open, Lumen's reel buttons and the
+    // clock fade step aside so nothing covers the sheet.
+    'html.lumen-sheet #lumen-reelbar, html.lumen-sheet.lumen-reels body::before { display: none !important; }',
     '#lumen-reelbar svg { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)); }',
     '#lumen-reelbar.auto-on button[data-k="auto"] { background: rgb(var(--lumen-accent)); }',
     'html.lumen-override #lumen-reelbar button { border-radius: 0; border: 1px solid rgba(var(--lumen-accent), 0.6); }',
@@ -575,6 +578,11 @@
     var on = /^\/reels?\//.test(location.pathname);
     root.classList.toggle('lumen-reels', on);
     reelControls(on);
+    if (!on && lastSheet) {
+      lastSheet = false;
+      root.classList.remove('lumen-sheet');
+      post({ type: 'sheet', open: false });
+    }
     if (!on) return;
     fitReels();
     // Instagram leaves a hidden text box focused over the video; let it go.
@@ -745,7 +753,11 @@
     // Tell the app whether a comment or share sheet is open, so its tab swipe
     // can decide instantly without asking this busy page.
     var sheetNow = dialogOpen();
-    if (sheetNow !== lastSheet) { lastSheet = sheetNow; post({ type: 'sheet', open: sheetNow }); }
+    if (sheetNow !== lastSheet) {
+      lastSheet = sheetNow;
+      root.classList.toggle('lumen-sheet', sheetNow);
+      post({ type: 'sheet', open: sheetNow });
+    }
     // Reels play on their own: restart one Instagram left paused (unless you
     // paused it, or a comment or share sheet is open).
     if (vid && vid.paused && vid !== pausedVid && document.visibilityState === 'visible' && !dialogOpen()) {
@@ -765,6 +777,22 @@
     var sc = document.querySelector('.lumen-rs') || scrollParent(vid);
     sc.scrollBy({ top: sc.clientHeight || window.innerHeight, behavior: 'smooth' });
   }, 250);
+
+  // Close the open share or comment sheet (Lumen's edge-swipe way out).
+  window.__lumenCloseSheet = function () {
+    var ds = document.querySelectorAll('[role="dialog"]');
+    for (var i = ds.length - 1; i >= 0; i--) {
+      if (!ds[i].getClientRects().length) continue;
+      var c = ds[i].querySelector('[aria-label="Close"]');
+      if (c) {
+        var btn = c.closest('[role="button"], button') || c;
+        if (btn.click) btn.click(); else btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        return true;
+      }
+    }
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+    return false;
+  };
 
   // Lumen's tab swipe: only when the swipe isn't meant for Instagram
   // (photo carousels, sideways lists, open sheets, typing, chats, stories).
