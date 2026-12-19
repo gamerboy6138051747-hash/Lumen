@@ -13,10 +13,14 @@ struct ReelItem: Identifiable, Equatable {
     let poster: URL?
     let user: String
     let avatar: URL?
+    let verified: Bool
+    var following: Bool?
     let caption: String
+    let audio: String
     var likes: Int
     let comments: Int
     var liked: Bool
+    var saved: Bool
 
     var id: String { code }
 }
@@ -24,14 +28,14 @@ struct ReelItem: Identifiable, Equatable {
 // MARK: - Screen
 
 /// Lumen's own reels player: native vertical paging, the next reel
-/// buffering ahead, and a Lumen-styled overlay.
+/// buffering ahead, and a themed overlay.
 struct ReelsScreen: View {
     @EnvironmentObject var page: PageModel
     @EnvironmentObject var settings: LumenSettings
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            settings.theme.background.ignoresSafeArea()
             if page.reels.isEmpty {
                 TabLoader()
             } else {
@@ -86,12 +90,18 @@ final class ReelsPagerController: UIPageViewController, UIPageViewControllerData
         model.$reelsMuted
             .sink { [weak self] muted in self?.current?.setMuted(muted) }
             .store(in: &subscriptions)
+        model.$webSheet
+            .sink { [weak self] sheet in
+                // Pause while a comments/share/menu sheet is open.
+                if sheet != nil { self?.current?.pause() } else if self?.view.window != nil { self?.current?.play() }
+            }
+            .store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in self?.current?.pause() }
             .store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
             .sink { [weak self] _ in
-                guard let self = self, self.view.window != nil else { return }
+                guard let self = self, self.view.window != nil, self.model.webSheet == nil else { return }
                 self.current?.play()
             }
             .store(in: &subscriptions)
@@ -130,7 +140,7 @@ final class ReelsPagerController: UIPageViewController, UIPageViewControllerData
     func pageViewController(_ pageViewController: UIPageViewController,
                             viewControllerAfter viewController: UIViewController) -> UIViewController? {
         guard let page = viewController as? ReelPageController else { return nil }
-        if page.index + 4 >= model.reels.count { model.moreReels() }
+        if page.index + 5 >= model.reels.count { model.moreReels() }
         guard page.index + 1 < model.reels.count else { return nil }
         return makePage(page.index + 1)
     }
@@ -148,6 +158,7 @@ final class ReelsPagerController: UIPageViewController, UIPageViewControllerData
         previousViewControllers.forEach { ($0 as? ReelPageController)?.pause() }
         now.play()
         model.reelIndex = now.index
+        if now.index + 5 >= model.reels.count { model.moreReels() }
     }
 }
 
@@ -206,7 +217,6 @@ final class ReelPageController: UIViewController {
         player.isMuted = model?.reelsMuted ?? false
 
         progress.backgroundColor = settings.accent.uiColor.cgColor
-        progress.cornerRadius = 1
         view.layer.addSublayer(progress)
 
         if let model = model {
@@ -293,6 +303,7 @@ struct ReelOverlay: View {
     @State private var expanded = false
 
     private var item: ReelItem? { page.reels.first { $0.code == code } }
+    private var theme: LumenTheme { settings.theme }
 
     var body: some View {
         ZStack {
@@ -308,7 +319,7 @@ struct ReelOverlay: View {
                     onSave()
                 }
 
-            LinearGradient(colors: [Color.clear, Color.black.opacity(0.6)],
+            LinearGradient(colors: [Color.clear, Color.black.opacity(0.65)],
                            startPoint: .center, endPoint: .bottom)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
@@ -333,83 +344,197 @@ struct ReelOverlay: View {
 
             if let item = item {
                 VStack(spacing: 0) {
-                    HStack {
-                        Text("Reels")
-                            .font(.system(size: 20, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.white)
-                            .shadow(color: .black.opacity(0.35), radius: 6)
-                        Spacer()
-                        Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            page.reelsMuted.toggle()
-                        } label: {
-                            Image(systemName: page.reelsMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(Color.white)
-                                .frame(width: 40, height: 40)
-                                .lumenGlass(in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 6)
-
+                    header
                     Spacer()
-
                     HStack(alignment: .bottom, spacing: 12) {
-                        info(item)
+                        if theme.isOverride { profiler(item) } else { info(item) }
                         Spacer(minLength: 8)
                         actions(item)
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 14)
                     .padding(.bottom, 84)
                 }
             }
         }
     }
 
+    private var header: some View {
+        HStack(alignment: .center) {
+            if theme.isOverride {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("FEED // LIVE")
+                        .font(.custom("AvenirNextCondensed-DemiBold", size: 10))
+                        .tracking(2)
+                        .foregroundStyle(settings.accent.color)
+                    Text("REELS")
+                        .font(theme.display(22))
+                        .tracking(3)
+                        .foregroundStyle(Color.white)
+                }
+            } else {
+                Text("Reels")
+                    .font(theme.display(20))
+                    .foregroundStyle(Color.white)
+                    .shadow(color: .black.opacity(0.35), radius: 6)
+            }
+            Spacer()
+            Button {
+                UISelectionFeedbackGenerator().selectionChanged()
+                page.reelsMuted.toggle()
+            } label: {
+                Image(systemName: page.reelsMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 40, height: 40)
+                    .themedPanel(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 6)
+    }
+
+    private func followButton(_ item: ReelItem) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            page.follow(item.code)
+        } label: {
+            Text(theme.label("Follow"))
+                .font(theme.body(13, .semibold))
+                .tracking(theme.isOverride ? 1.5 : 0)
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .overlay((theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Capsule()))
+                    .stroke(theme.isOverride ? settings.accent.color : Color.white.opacity(0.7), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func avatar(_ item: ReelItem, size: CGFloat) -> some View {
+        AsyncImage(url: item.avatar) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            Color.white.opacity(0.15)
+        }
+        .frame(width: size, height: size)
+        .clipShape(theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Circle()))
+        .overlay((theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Circle()))
+            .stroke(Color.white.opacity(0.6), lineWidth: 1))
+        .onTapGesture { page.openProfile(item.user) }
+    }
+
     private func info(_ item: ReelItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                AsyncImage(url: item.avatar) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.white.opacity(0.15)
+                avatar(item, size: 34)
+                HStack(spacing: 4) {
+                    Text(item.user)
+                        .font(theme.body(15, .semibold))
+                        .foregroundStyle(Color.white)
+                    if item.verified {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(settings.accent.lightColor)
+                    }
                 }
-                .frame(width: 34, height: 34)
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.6), lineWidth: 1))
-                Text(item.user)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.white)
+                .onTapGesture { page.openProfile(item.user) }
+                if item.following == false { followButton(item) }
             }
             if !item.caption.isEmpty {
                 Text(item.caption)
-                    .font(.system(size: 14, design: .rounded))
+                    .font(theme.body(14))
                     .foregroundStyle(Color.white.opacity(0.9))
                     .lineLimit(expanded ? 8 : 2)
                     .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+            }
+            if !item.audio.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(item.audio)
+                        .font(theme.body(13))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.white.opacity(0.85))
             }
         }
         .shadow(color: .black.opacity(0.35), radius: 6)
     }
 
+    /// Override: the creator shown as a profiler readout.
+    private func profiler(_ item: ReelItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("PROFILE")
+                .font(.custom("AvenirNextCondensed-DemiBold", size: 10))
+                .tracking(2)
+                .foregroundStyle(settings.accent.color)
+            HStack(spacing: 8) {
+                avatar(item, size: 30)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(item.user.uppercased())
+                        .font(theme.display(18))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .onTapGesture { page.openProfile(item.user) }
+                    if item.verified {
+                        Text("VERIFIED")
+                            .font(.custom("AvenirNextCondensed-DemiBold", size: 9))
+                            .tracking(1.5)
+                            .foregroundStyle(settings.accent.lightColor)
+                    }
+                }
+                if item.following == false { followButton(item) }
+            }
+            Text("LIKES \(ReelOverlay.compact(item.likes))  //  COMMENTS \(ReelOverlay.compact(item.comments))")
+                .font(.custom("AvenirNextCondensed-Medium", size: 11))
+                .tracking(1.2)
+                .foregroundStyle(Color.white.opacity(0.65))
+            if !item.caption.isEmpty {
+                Text(item.caption)
+                    .font(theme.body(13))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .lineLimit(expanded ? 8 : 2)
+                    .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+            }
+            if !item.audio.isEmpty {
+                HStack(spacing: 6) {
+                    Text("AUDIO")
+                        .font(.custom("AvenirNextCondensed-DemiBold", size: 10))
+                        .tracking(1.5)
+                        .foregroundStyle(settings.accent.color)
+                    Text(item.audio.uppercased())
+                        .font(.custom("AvenirNextCondensed-Medium", size: 11))
+                        .tracking(1)
+                        .foregroundStyle(Color.white.opacity(0.8))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: 270, alignment: .leading)
+        .themedPanel(Rectangle())
+    }
+
     private func actions(_ item: ReelItem) -> some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 12) {
             ReelActionButton(icon: item.liked ? "heart.fill" : "heart",
                              tint: item.liked ? settings.accent.color : Color.white,
-                             label: Self.compact(item.likes)) {
-                like(fromDoubleTap: false)
-            }
-            ReelActionButton(icon: "bubble.right", tint: Color.white, label: Self.compact(item.comments)) {
-                page.openComments(item.code)
-            }
-            ReelActionButton(icon: "paperplane", tint: Color.white, label: nil) {
-                page.shareReel(item.code)
-            }
-            ReelActionButton(icon: "arrow.down.to.line", tint: Color.white, label: nil) {
-                onSave()
-            }
+                             label: ReelOverlay.compact(item.likes),
+                             tap: { like(fromDoubleTap: false) })
+            ReelActionButton(icon: "bubble.right", tint: Color.white,
+                             label: ReelOverlay.compact(item.comments),
+                             tap: { page.openReelSheet(item.code, tap: "Comment") })
+            ReelActionButton(icon: "paperplane", tint: Color.white, label: nil,
+                             tap: { page.openReelSheet(item.code, tap: "Share") },
+                             hold: { page.shareReel(item.code) })
+            ReelActionButton(icon: item.saved ? "bookmark.fill" : "bookmark",
+                             tint: item.saved ? settings.accent.color : Color.white, label: nil,
+                             tap: { page.toggleSave(item.code) })
+            ReelActionButton(icon: "arrow.down.to.line", tint: Color.white, label: nil,
+                             tap: { onSave() })
+            ReelActionButton(icon: "ellipsis", tint: Color.white, label: nil,
+                             tap: { page.openReelSheet(item.code, tap: "More options") })
         }
     }
 
@@ -448,38 +573,49 @@ struct ReelActionButton: View {
     let icon: String
     let tint: Color
     let label: String?
-    let action: () -> Void
+    let tap: () -> Void
+    var hold: (() -> Void)? = nil
+
+    @EnvironmentObject var settings: LumenSettings
 
     var body: some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 48, height: 48)
-                    .lumenGlass(in: Circle())
-                if let label = label {
-                    Text(label)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.white)
-                        .shadow(color: .black.opacity(0.4), radius: 4)
-                }
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 44)
+                .themedPanel(Circle())
+            if let label = label {
+                Text(label)
+                    .font(settings.theme.body(12, .semibold))
+                    .foregroundStyle(Color.white)
+                    .shadow(color: .black.opacity(0.4), radius: 4)
             }
         }
-        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            tap()
+        }
+        .onLongPressGesture(minimumDuration: 0.45) {
+            guard let hold = hold else { return }
+            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+            hold()
+        }
     }
 }
 
-// MARK: - Comments sheet
+// MARK: - Instagram sheets (comments, send to friends, the "..." menu)
 
-struct CommentsSheet: View {
+struct WebSheet: View {
     let url: URL
     @EnvironmentObject var page: PageModel
+    @EnvironmentObject var settings: LumenSettings
 
     var body: some View {
         SheetWebView(url: url, make: page.makeSheetWebView)
             .ignoresSafeArea(edges: .bottom)
-            .background(Color.black)
+            .background(settings.theme.background)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
     }
