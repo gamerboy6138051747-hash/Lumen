@@ -1,5 +1,7 @@
-// Lumen UI layer: theme, app-banner removal, focus mode, long-press save,
-// haptics. Injected at document-start alongside shield.js.
+// Lumen UI layer, injected at document-start after window.__lumenConfig.
+// Theme, app-banner removal, focus mode, native tab bar bridge, scroll
+// memory, page transitions, long-press save/share, pinch-to-zoom, DM
+// keyboard polish and haptics.
 (function () {
   'use strict';
   if (!/(^|\.)instagram\.com$/.test(location.hostname)) return;
@@ -7,20 +9,42 @@
   window.__lumenUI = true;
 
   var root = document.documentElement;
+  var cfg = window.__lumenConfig || {};
   function post(msg) {
     try { window.webkit.messageHandlers.lumen.postMessage(msg); } catch (e) {}
   }
 
   // ---------------------------------------------------------------
-  // Focus mode state, applied before first paint so nothing flashes.
+  // Settings from the native side (accent, focus, card feed).
   // ---------------------------------------------------------------
-  var FOCUS_KEY = '__lumen_focus__';
-  try { if (localStorage.getItem(FOCUS_KEY) === '1') root.classList.add('lumen-focus'); } catch (e) {}
-  root.classList.add('lumen');
+  function applyConfig(c) {
+    cfg = c || {};
+    root.classList.add('lumen');
+    root.classList.toggle('lumen-focus', !!cfg.focus);
+    root.classList.toggle('lumen-cards', cfg.cards !== false);
+    root.style.setProperty('--lumen-accent', cfg.accent || '124, 107, 255');
+    root.style.setProperty('--lumen-accent-2', cfg.accent2 || '167, 155, 255');
+  }
+  applyConfig(cfg);
+  window.__lumenApply = function (c) {
+    applyConfig(c);
+    markSuggested();
+    routeCheck(true);
+  };
+
+  // Tracking: drop Instagram's logging beacons (requests are also
+  // blocked natively by a content rule list).
+  if (cfg.block !== false && navigator.sendBeacon) {
+    var LOG = /\/logging|\/ajax\/bz|\/ajax\/qm|falco|logging_client_events/;
+    var beacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function (url, data) {
+      if (LOG.test(String(url))) return true;
+      return beacon(url, data);
+    };
+  }
 
   // ---------------------------------------------------------------
-  // Theme: pure black, violet accents, rounded system type, frosted
-  // bottom bar. Instagram's colours are CSS variables (RGB triplets).
+  // Theme
   // ---------------------------------------------------------------
   var CSS = [
     ':root, .__ig-dark-mode, .__ig-light-mode {',
@@ -29,10 +53,10 @@
     '  --ig-elevated-background: 20, 19, 28 !important;',
     '  --ig-highlight-background: 28, 26, 40 !important;',
     '  --ig-banner-background: 14, 14, 18 !important;',
-    '  --ig-primary-button: 124, 107, 255 !important;',
-    '  --ig-primary-button-hover: 104, 88, 235 !important;',
-    '  --ig-link: 167, 155, 255 !important;',
-    '  --ig-focus-stroke: 124, 107, 255 !important;',
+    '  --ig-primary-button: var(--lumen-accent) !important;',
+    '  --ig-primary-button-hover: var(--lumen-accent) !important;',
+    '  --ig-link: var(--lumen-accent-2) !important;',
+    '  --ig-focus-stroke: var(--lumen-accent) !important;',
     '  --ig-separator: 36, 34, 50 !important;',
     '  --ig-elevated-separator: 36, 34, 50 !important;',
     '}',
@@ -41,39 +65,19 @@
     'img, video { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }',
     '::-webkit-scrollbar { display: none; }',
     '.lumen-hide { display: none !important; }',
-
-    '.lumen-tabbar {',
-    '  background: rgba(8, 8, 12, 0.72) !important;',
-    '  -webkit-backdrop-filter: saturate(160%) blur(22px) !important;',
-    '  backdrop-filter: saturate(160%) blur(22px) !important;',
-    '  border-top: 0.5px solid rgba(124, 107, 255, 0.28) !important;',
-    '}',
-    '.lumen-tabbar a, .lumen-tabbar a svg { transition: color .2s ease, filter .2s ease; }',
-    '.lumen-tabbar a.lumen-active, .lumen-tabbar a.lumen-active svg { color: rgb(167, 155, 255) !important; }',
-    '.lumen-tabbar a.lumen-active { filter: drop-shadow(0 0 6px rgba(124, 107, 255, 0.65)); }',
-
+    '.lumen-igbar { opacity: 0 !important; pointer-events: none !important; }',
     'html.lumen-focus a[href="/reels/"], html.lumen-focus a[href^="/explore"] { display: none !important; }',
     'html.lumen-focus .lumen-suggested { display: none !important; }',
-
-    '#lumen-toggle { border: 0; background: transparent; padding: 0; margin: 0; display: flex;',
-    '  align-items: center; justify-content: center; min-width: 44px; min-height: 44px; cursor: pointer; }',
-    '#lumen-toggle.in-bar { flex: 1 1 0; align-self: stretch; }',
-    '#lumen-toggle.floating { position: fixed; right: 14px; bottom: 84px; z-index: 2147483646;',
-    '  border-radius: 50%; background: rgba(14, 14, 18, 0.72); -webkit-backdrop-filter: blur(14px); }',
-    '#lumen-toggle .ring { width: 22px; height: 22px; border-radius: 50%; box-sizing: border-box;',
-    '  border: 2px solid rgba(255, 255, 255, 0.92); display: flex; align-items: center; justify-content: center;',
-    '  transition: border-color .25s ease; }',
-    '#lumen-toggle .core { width: 10px; height: 10px; border-radius: 50%; background: rgb(124, 107, 255);',
-    '  box-shadow: 0 0 12px rgba(124, 107, 255, 0.9); transform: scale(0);',
-    '  transition: transform .3s cubic-bezier(.2, .9, .3, 1.4); }',
-    'html.lumen-focus #lumen-toggle .ring { border-color: rgb(167, 155, 255); }',
-    'html.lumen-focus #lumen-toggle .core { transform: scale(1); }',
-
-    '#lumen-toast { position: fixed; left: 50%; bottom: 84px; z-index: 2147483647; pointer-events: none;',
+    'html.lumen-cards main article { border-radius: 18px !important; overflow: hidden !important;',
+    '  margin: 10px 8px 14px !important; background: rgba(255, 255, 255, 0.035) !important;',
+    '  border: 0.5px solid rgba(var(--lumen-accent), 0.16) !important; }',
+    '@keyframes lumenIn { from { opacity: 0.15; } to { opacity: 1; } }',
+    'main.lumen-enter { animation: lumenIn .26s cubic-bezier(.2, .8, .2, 1) both; }',
+    '#lumen-toast { position: fixed; left: 50%; bottom: 100px; z-index: 2147483647; pointer-events: none;',
     '  transform: translate(-50%, 10px); opacity: 0; transition: opacity .2s ease, transform .25s ease;',
     '  background: rgba(20, 19, 28, 0.92); color: #fff; padding: 10px 16px; border-radius: 999px;',
     '  font: 600 14px ui-rounded, -apple-system, system-ui, sans-serif; white-space: nowrap;',
-    '  border: 0.5px solid rgba(124, 107, 255, 0.45); -webkit-backdrop-filter: blur(16px); }',
+    '  border: 0.5px solid rgba(var(--lumen-accent), 0.45); -webkit-backdrop-filter: blur(16px); }',
     '#lumen-toast.on { opacity: 1; transform: translate(-50%, 0); }'
   ].join('\n');
 
@@ -86,9 +90,7 @@
   }
   ensureStyle();
 
-  // ---------------------------------------------------------------
   // Viewport: real device width, no zoom-on-input, edge-to-edge.
-  // ---------------------------------------------------------------
   var VIEWPORT = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
   function fixViewport() {
     var m = document.querySelector('meta[name="viewport"]');
@@ -100,9 +102,7 @@
     if (m && m.content !== VIEWPORT) m.content = VIEWPORT;
   }
 
-  // ---------------------------------------------------------------
   // Toast
-  // ---------------------------------------------------------------
   window.__lumenToast = function (text) {
     var el = document.getElementById('lumen-toast');
     if (!el) {
@@ -116,9 +116,7 @@
     el.__t = setTimeout(function () { el.classList.remove('on'); }, 1800);
   };
 
-  // ---------------------------------------------------------------
   // Helpers
-  // ---------------------------------------------------------------
   function fixedAncestor(el) {
     for (var n = el, d = 0; n && n !== document.body && d < 20; n = n.parentElement, d++) {
       var pos = getComputedStyle(n).position;
@@ -128,6 +126,28 @@
   }
   function label(el) {
     return ((el.textContent || '').trim() || el.getAttribute('aria-label') || '').trim();
+  }
+  function mediaAt(x, y) {
+    var els = document.elementsFromPoint(x, y);
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el.tagName !== 'IMG' && el.tagName !== 'VIDEO') continue;
+      var r = el.getBoundingClientRect();
+      if (r.width >= 120 && r.height >= 120) return el;
+    }
+    return null;
+  }
+  function bestFromSrcset(img) {
+    var best = img.currentSrc || img.src, bestW = 0;
+    var ss = img.getAttribute('srcset');
+    if (ss) {
+      ss.split(',').forEach(function (part) {
+        var bits = part.trim().split(/\s+/);
+        var w = parseInt(bits[1], 10) || 0;
+        if (w > bestW) { bestW = w; best = bits[0]; }
+      });
+    }
+    return best;
   }
 
   // ---------------------------------------------------------------
@@ -147,8 +167,6 @@
       var href = el.getAttribute('href') || '';
       if (!APP_TEXT.test(t) && !APP_HREF.test(href)) continue;
       var box = fixedAncestor(el);
-      // Remove a whole bar only when it is just a slim app banner;
-      // otherwise remove the button alone and keep the header/nav.
       if (box && box.offsetHeight < 140 &&
           box.querySelectorAll('a, button, [role="button"]').length <= 2) {
         box.classList.add('lumen-hide');
@@ -156,7 +174,6 @@
         el.classList.add('lumen-hide');
       }
     }
-
     var dialogs = document.querySelectorAll('[role="dialog"]');
     for (var j = 0; j < dialogs.length; j++) {
       var dlg = dialogs[j];
@@ -176,94 +193,104 @@
   }
 
   // ---------------------------------------------------------------
-  // Bottom bar: find Instagram's fixed nav, restyle it, add the
-  // focus-mode ring as its last item.
+  // Instagram's own bottom bar: kept in the page (invisible) so its
+  // links still work, and mirrored by the native iOS tab bar.
   // ---------------------------------------------------------------
-  var tabbar = null;
-  var startedAt = Date.now();
+  var tabbar = null, lastChrome = '', username = null, avatar = null;
+  var KNOWN = { '/': 1, '/explore/': 1, '/reels/': 1, '/direct/inbox/': 1 };
 
-  function commonRow(bar) {
-    var links = bar.querySelectorAll('a[href]');
-    if (links.length < 2) return null;
-    var last = links[links.length - 1];
-    for (var n = links[0].parentElement; n && n !== bar.parentElement; n = n.parentElement) {
-      if (n.contains(last)) return n;
-    }
-    return null;
-  }
-
-  function setupTabbar() {
-    if (tabbar && document.contains(tabbar)) { markActive(); return; }
+  function findTabbar() {
+    if (tabbar && document.contains(tabbar)) return tabbar;
     tabbar = null;
-    var cands = document.querySelectorAll('a[href="/"], a[href="/explore/"], a[href="/direct/inbox/"]');
-    for (var i = 0; i < cands.length && !tabbar; i++) {
+    var cands = document.querySelectorAll('a[href="/"], a[href="/explore/"], a[href="/reels/"], a[href="/direct/inbox/"]');
+    for (var i = 0; i < cands.length; i++) {
       var box = fixedAncestor(cands[i]);
       if (!box) continue;
       var r = box.getBoundingClientRect();
-      if (r.bottom >= window.innerHeight - 4 && r.height < 140 && r.top > window.innerHeight / 2) tabbar = box;
-    }
-    if (!tabbar) {
-      if (Date.now() - startedAt > 4000 && location.pathname === '/') placeToggle(null);
-      return;
-    }
-    tabbar.classList.add('lumen-tabbar');
-    var kids = tabbar.querySelectorAll('*');
-    for (var k = 0; k < kids.length; k++) {
-      var n = kids[k];
-      if (n.tagName === 'IMG' || n.offsetHeight < 30) continue;
-      var bg = getComputedStyle(n).backgroundColor;
-      if (bg && bg !== 'transparent' && !/,\s*0\)$/.test(bg)) {
-        n.style.setProperty('background-color', 'transparent', 'important');
+      if (r.height > 0 && r.height < 140 && r.bottom >= window.innerHeight - 4 && r.top > window.innerHeight / 2) {
+        tabbar = box;
+        break;
       }
     }
-    placeToggle(commonRow(tabbar));
-    markActive();
+    if (tabbar) tabbar.classList.add('lumen-igbar');
+    return tabbar;
   }
 
-  function markActive() {
-    if (!tabbar) return;
-    var p = location.pathname;
-    var links = tabbar.querySelectorAll('a[href]');
-    for (var i = 0; i < links.length; i++) {
-      var h = links[i].getAttribute('href');
-      links[i].classList.toggle('lumen-active', h === p || (h !== '/' && p.indexOf(h) === 0));
+  function reportChrome() {
+    var bar = findTabbar();
+    if (bar) {
+      var links = bar.querySelectorAll('a[href]');
+      for (var i = 0; i < links.length; i++) {
+        var h = links[i].getAttribute('href');
+        if (!KNOWN[h] && /^\/[A-Za-z0-9._]+\/$/.test(h)) {
+          username = h.slice(1, -1);
+          var im = links[i].querySelector('img');
+          if (im) avatar = im.currentSrc || im.src;
+        }
+      }
     }
+    var dm = 0;
+    var dmLink = document.querySelector('a[href="/direct/inbox/"]');
+    if (dmLink) {
+      var m = (dmLink.textContent || '').match(/\d+/) || (dmLink.getAttribute('aria-label') || '').match(/\d+/);
+      if (m) dm = parseInt(m[0], 10);
+    }
+    var info = { type: 'chrome', bar: !!bar, path: location.pathname, username: username, avatar: avatar, dm: dm };
+    var key = JSON.stringify(info);
+    if (key !== lastChrome) { lastChrome = key; post(info); }
   }
 
-  function placeToggle(row) {
-    var btn = document.getElementById('lumen-toggle');
-    if (!btn) {
-      btn = document.createElement('button');
-      btn.id = 'lumen-toggle';
-      btn.type = 'button';
-      btn.setAttribute('aria-label', 'Focus mode');
-      btn.innerHTML = '<span class="ring"><span class="core"></span></span>';
-      btn.addEventListener('click', function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleFocus();
-      });
+  window.__lumenGo = function (path) {
+    if (location.pathname === path) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
     }
-    if (row) {
-      if (btn.parentElement !== row) { btn.className = 'in-bar'; btn.style.display = ''; row.appendChild(btn); }
-    } else if (!btn.parentElement && document.body) {
-      btn.className = 'floating';
-      document.body.appendChild(btn);
-    }
-  }
+    saveScroll();
+    navKind = 'tab';
+    var sel = 'a[href="' + path + '"]';
+    var a = (tabbar && tabbar.querySelector(sel)) || document.querySelector(sel);
+    if (a) a.click(); else location.assign(path);
+  };
 
   // ---------------------------------------------------------------
-  // Focus mode: hide Reels, Explore, suggested and sponsored posts.
+  // Scroll memory: back and tab switches return to where you were.
   // ---------------------------------------------------------------
-  function toggleFocus() {
-    var on = !root.classList.contains('lumen-focus');
-    root.classList.toggle('lumen-focus', on);
-    try { localStorage.setItem(FOCUS_KEY, on ? '1' : '0'); } catch (e) {}
-    post({ type: 'toggle' });
-    window.__lumenToast(on ? 'Focus on' : 'Focus off');
-    if (on) { markSuggested(); routeCheck(true); }
+  var SCROLL_KEY = '__lumen_scroll__', navKind = '';
+  function positions() {
+    try { return JSON.parse(sessionStorage.getItem(SCROLL_KEY) || '{}'); } catch (e) { return {}; }
   }
+  function saveScroll() {
+    try {
+      var p = positions();
+      p[location.pathname] = window.scrollY;
+      sessionStorage.setItem(SCROLL_KEY, JSON.stringify(p));
+    } catch (e) {}
+  }
+  function restoreScroll(path) {
+    var y = positions()[path];
+    if (!y || y < 50) return;
+    var tries = 0;
+    (function attempt() {
+      var se = document.scrollingElement || root;
+      if (se.scrollHeight - window.innerHeight >= y - 5) { window.scrollTo(0, y); return; }
+      if (++tries < 30) setTimeout(attempt, 100);
+    })();
+  }
+  var pushState = history.pushState;
+  history.pushState = function () {
+    saveScroll();
+    var out = pushState.apply(this, arguments);
+    requestAnimationFrame(function () { routeCheck(false); });
+    return out;
+  };
+  window.addEventListener('popstate', function () {
+    navKind = 'pop';
+    requestAnimationFrame(function () { routeCheck(false); });
+  });
 
+  // ---------------------------------------------------------------
+  // Focus mode and route changes
+  // ---------------------------------------------------------------
   function markSuggested() {
     if (!root.classList.contains('lumen-focus')) return;
     var posts = document.querySelectorAll('article:not(.lumen-suggested)');
@@ -273,79 +300,112 @@
     }
   }
 
+  function animateEnter() {
+    var m = document.querySelector('main');
+    if (!m) return;
+    m.classList.remove('lumen-enter');
+    void m.offsetWidth;
+    m.classList.add('lumen-enter');
+    setTimeout(function () { m.classList.remove('lumen-enter'); }, 320);
+  }
+
   var lastPath = '';
   function routeCheck(force) {
     var p = location.pathname;
     if (p === lastPath && !force) return;
+    var changed = p !== lastPath;
     lastPath = p;
-    markActive();
-    var btn = document.getElementById('lumen-toggle');
-    if (btn && btn.classList.contains('floating')) btn.style.display = p === '/' ? '' : 'none';
     if (root.classList.contains('lumen-focus') && (p === '/reels/' || p.indexOf('/explore') === 0)) {
       location.replace('/');
+      return;
     }
+    if (changed) {
+      animateEnter();
+      if (navKind === 'pop' || navKind === 'tab') restoreScroll(p);
+      navKind = '';
+    }
+    reportChrome();
   }
 
   // ---------------------------------------------------------------
-  // Long-press a photo or video to save it to Photos.
+  // Touch: long-press to save media or share a post, pinch to zoom,
+  // swipe down to dismiss the keyboard in DMs.
   // ---------------------------------------------------------------
-  var pressTimer = null, startX = 0, startY = 0;
+  var pressTimer = null, startX = 0, startY = 0, pressShare = null, kbY = null;
+  var suppressUntil = 0, lastZoom = 0;
   function cancelPress() { clearTimeout(pressTimer); pressTimer = null; }
 
-  function bestFromSrcset(img) {
-    var best = img.currentSrc || img.src, bestW = 0;
-    var ss = img.getAttribute('srcset');
-    if (ss) {
-      ss.split(',').forEach(function (part) {
-        var bits = part.trim().split(/\s+/);
-        var w = parseInt(bits[1], 10) || 0;
-        if (w > bestW) { bestW = w; best = bits[0]; }
-      });
-    }
-    return best;
-  }
-
-  function saveAt(x, y) {
-    var els = document.elementsFromPoint(x, y);
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (el.tagName !== 'IMG' && el.tagName !== 'VIDEO') continue;
-      var r = el.getBoundingClientRect();
-      if (r.width < 120 || r.height < 120) continue;
-      if (el.tagName === 'VIDEO') {
-        var src = el.currentSrc || el.src || '';
-        if (/^https?:/.test(src)) post({ type: 'save', kind: 'video', url: src });
-        else window.__lumenToast('This video can\u2019t be saved');
-      } else {
-        post({ type: 'save', kind: 'photo', url: bestFromSrcset(el) });
-      }
+  function longPress() {
+    pressTimer = null;
+    if (pressShare) {
+      var art = pressShare.closest('article');
+      var link = art && art.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+      var url = link ? new URL(link.getAttribute('href'), location.origin).href : location.href;
+      suppressUntil = Date.now() + 800;
+      post({ type: 'share', url: url });
       return;
+    }
+    var el = mediaAt(startX, startY);
+    if (!el) return;
+    suppressUntil = Date.now() + 800;
+    if (el.tagName === 'VIDEO') {
+      var src = el.currentSrc || el.src || '';
+      if (/^https?:/.test(src)) post({ type: 'save', kind: 'video', url: src });
+      else window.__lumenToast('This video can\u2019t be saved');
+    } else {
+      post({ type: 'save', kind: 'photo', url: bestFromSrcset(el) });
     }
   }
 
   document.addEventListener('touchstart', function (e) {
+    if (e.touches.length === 2) {
+      cancelPress();
+      var mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      var my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      var img = mediaAt(mx, my);
+      if (img && img.tagName === 'IMG' && Date.now() - lastZoom > 800) {
+        lastZoom = Date.now();
+        post({ type: 'zoom', url: bestFromSrcset(img) });
+      }
+      return;
+    }
     if (e.touches.length !== 1) { cancelPress(); return; }
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
+    var target = e.target && e.target.closest ? e.target : null;
+    pressShare = target ? target.closest('[aria-label^="Share"]') : null;
+    var ae = document.activeElement;
+    kbY = (location.pathname.indexOf('/direct/') === 0 && ae &&
+           (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable) &&
+           !(target && ae.contains(target))) ? startY : null;
     cancelPress();
-    pressTimer = setTimeout(function () { pressTimer = null; saveAt(startX, startY); }, 550);
+    pressTimer = setTimeout(longPress, 550);
   }, { passive: true, capture: true });
+
   document.addEventListener('touchmove', function (e) {
-    if (!pressTimer) return;
     var t = e.touches[0];
-    if (Math.abs(t.clientX - startX) > 10 || Math.abs(t.clientY - startY) > 10) cancelPress();
+    if (!t) return;
+    if (kbY !== null && t.clientY - kbY > 40) {
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      kbY = null;
+    }
+    if (pressTimer && (Math.abs(t.clientX - startX) > 10 || Math.abs(t.clientY - startY) > 10)) cancelPress();
   }, { passive: true, capture: true });
   document.addEventListener('touchend', cancelPress, { passive: true, capture: true });
   document.addEventListener('touchcancel', cancelPress, { passive: true, capture: true });
 
-  // ---------------------------------------------------------------
-  // Haptics on real taps of buttons, links and tabs.
-  // ---------------------------------------------------------------
+  // A long-press shouldn't also count as a tap on release.
+  document.addEventListener('click', function (e) {
+    if (Date.now() < suppressUntil) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+
+  // Haptics on real taps; remember scroll before following links.
   var lastTap = 0;
   document.addEventListener('click', function (e) {
     if (!e.isTrusted || !e.target || !e.target.closest) return;
+    if (e.target.closest('a[href]')) saveScroll();
     var t = e.target.closest('button, [role="button"], a, [role="link"], [role="tab"]');
-    if (!t || t.id === 'lumen-toggle') return;
+    if (!t) return;
     var now = Date.now();
     if (now - lastTap < 60) return;
     lastTap = now;
@@ -361,18 +421,18 @@
       ensureStyle();
       fixViewport();
       hideAppPrompts();
-      setupTabbar();
       markSuggested();
       routeCheck(false);
+      reportChrome();
     } catch (e) {}
   }
   function schedule() {
     if (pending) return;
     pending = true;
-    setTimeout(function () { pending = false; tick(); }, 300);
+    setTimeout(function () { pending = false; tick(); }, 250);
   }
   new MutationObserver(schedule).observe(root, { childList: true, subtree: true });
-  window.addEventListener('popstate', schedule);
   document.addEventListener('DOMContentLoaded', schedule);
+  window.addEventListener('resize', schedule);
   schedule();
 })();
