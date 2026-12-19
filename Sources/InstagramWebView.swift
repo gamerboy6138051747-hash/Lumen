@@ -55,6 +55,8 @@ struct InstagramWebView: UIViewRepresentable {
         private var ruleList: WKContentRuleList?
         private var didReportLoaded = false
         private var panStart: CGPoint = .zero
+        /// Whether Instagram's comment or share sheet is open on Reels.
+        private var reelsSheetOpen = false
         /// Status bar height above the full-screen reels page.
         private var reelsTop: CGFloat = 0
         private var lastMoreReels = Date.distantPast
@@ -322,8 +324,14 @@ struct InstagramWebView: UIViewRepresentable {
                 guard abs(move.x) > abs(move.y) * 1.6,
                       abs(move.x) > 60 || (abs(move.x) > 30 && abs(speed.x) > 450) else { return }
                 let start = panStart
-                if activeID != "reels" && (start.x < 22 || start.x > web.bounds.width - 22) { return }
                 let toLeft = move.x > 0
+                if activeID == "reels" {
+                    // Decided right here, without asking the busy reels page,
+                    // so a swipe never gets stuck there.
+                    if !reelsSheetOpen { swipeTab(toLeft: toLeft) }
+                    return
+                }
+                if start.x < 22 || start.x > web.bounds.width - 22 { return }
                 let js = "window.__lumenCanSwipe ? window.__lumenCanSwipe(\(Int(start.x)), \(Int(start.y))) : true"
                 web.evaluateJavaScript(js) { [weak self] ok, _ in
                     guard let self = self, web === self.tabs[self.activeID], (ok as? Bool) != false else { return }
@@ -594,6 +602,9 @@ struct InstagramWebView: UIViewRepresentable {
                 guard let sender = sender, sender === tabs[activeID] else { return }
                 let down = body["down"] as? Bool ?? false
                 if page.barHidden != down { page.barHidden = down }
+            case "sheet":
+                guard let sender = sender, sender === tabs["reels"] else { return }
+                reelsSheetOpen = body["open"] as? Bool ?? false
             case "inboxHello":
                 pushInbox()
             case "inboxCategory":
@@ -668,7 +679,7 @@ struct InstagramWebView: UIViewRepresentable {
                 let dm = (body["dm"] as? NSNumber)?.intValue ?? 0
                 if page.dmBadge != dm {
                     page.dmBadge = dm
-                    NotificationPoller.shared.noteUnread(dm)
+                    NotificationPoller.shared.noteUnread(dm, viewingMessages: activeID == "dm")
                 }
             }
             // Path and sign-in state only from the tab on screen.
