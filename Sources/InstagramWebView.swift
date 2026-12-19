@@ -25,7 +25,7 @@ struct InstagramWebView: UIViewRepresentable {
         context.coordinator.sync(settings)
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIGestureRecognizerDelegate {
         struct Snapshot: Equatable {
             let focus: Bool
             let cards: Bool
@@ -148,12 +148,18 @@ struct InstagramWebView: UIViewRepresentable {
             style(webView)
 
             if id == "reels" {
-                // Reels run edge to edge under the status bar, like the real
-                // app, and end high enough that the caption and buttons clear
-                // the menu bar.
+                // Reels fill the screen: from behind the status bar down to the
+                // home indicator. The menu bar hides here; swipe sideways to leave.
                 let top = container?.window?.safeAreaInsets.top ?? 0
                 webView.frame = CGRect(x: 0, y: -top, width: bounds.width,
-                                       height: bounds.height + top - 24)
+                                       height: bounds.height + top)
+                webView.allowsBackForwardNavigationGestures = false
+                for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+                    let swipe = UISwipeGestureRecognizer(target: self, action: #selector(reelsSwipe(_:)))
+                    swipe.direction = direction
+                    swipe.delegate = self
+                    webView.addGestureRecognizer(swipe)
+                }
             }
             do {
                 let refresh = UIRefreshControl()
@@ -218,6 +224,10 @@ struct InstagramWebView: UIViewRepresentable {
                 page.path = fallbackPath
             }
             page.barHidden = false
+            if id == "reels", !UserDefaults.standard.bool(forKey: "lumen.reelsHint") {
+                UserDefaults.standard.set(true, forKey: "lumen.reelsHint")
+                page.showNotice("Swipe sideways to leave Reels")
+            }
             // Glide between tabs: the new page slides in and fades up while a
             // snapshot of the old one drifts the other way and fades out.
             let old = previous != id ? tabs[previous] : nil
@@ -267,6 +277,27 @@ struct InstagramWebView: UIViewRepresentable {
         /// Sends Lumen's pins, hidden chats and categories to the real inbox.
         private func pushInbox() {
             tabs["dm"]?.evaluateJavaScript("window.__lumenInboxState && window.__lumenInboxState(\(InboxStore.shared.stateJSON()))")
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        /// Swipe right on Reels to go to Explore, left to go to Messages
+        /// (not while Instagram's share or comment sheet is open).
+        @objc private func reelsSwipe(_ swipe: UISwipeGestureRecognizer) {
+            guard activeID == "reels", let reels = tabs["reels"] else { return }
+            let toLeft = swipe.direction == .right
+            reels.evaluateJavaScript("!!document.querySelector('[role=\"dialog\"]')") { [weak self] open, _ in
+                guard let self = self, self.activeID == "reels", (open as? Bool) != true else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if toLeft {
+                    self.page.selectTab("explore", path: "/explore/")
+                } else {
+                    self.page.selectTab("dm", path: "/direct/inbox/")
+                }
+            }
         }
 
         @objc private func inboxChanged() {
