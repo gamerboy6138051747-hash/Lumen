@@ -315,7 +315,7 @@ struct ContentView: View {
                 NativeTabBar()
                     .offset(y: page.barHidden ? 120 : 0)
                     .opacity(page.barHidden ? 0 : 1)
-                    .animation(.spring(response: 0.45, dampingFraction: 0.86), value: page.barHidden)
+                    .animation(.spring(response: 0.32, dampingFraction: 0.86), value: page.barHidden)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(1)
             }
@@ -346,8 +346,8 @@ struct ContentView: View {
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: page.barVisible)
         .animation(.easeInOut(duration: 0.45), value: page.pageLoaded)
-        .animation(.easeOut(duration: 0.2), value: page.tabLoading)
-        .animation(.easeOut(duration: 0.18), value: page.activeTab)
+        .animation(.easeOut(duration: 0.15), value: page.tabLoading)
+        .animation(.easeOut(duration: 0.15), value: page.activeTab)
         .animation(.easeInOut(duration: 0.3), value: page.offline)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: page.expandedChat)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: page.chats.count)
