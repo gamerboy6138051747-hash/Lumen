@@ -174,22 +174,26 @@
       }
     });
   }
-  // Move the hidden reels page along a few reels, the way a person
-  // swiping would, so Instagram loads the next batch.
-  window.__lumenReelMore = function () {
+  // The hidden reels page follows the reel you're watching, the way your
+  // own scrolling would, so Instagram keeps loading the next ones.
+  function reelScroller() {
     var vids = document.querySelectorAll('video');
     var n = vids.length ? vids[vids.length - 1].parentElement : null;
     while (n && n !== document.body) {
       var s = getComputedStyle(n);
-      if (/(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 10) break;
+      if (/(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 10) return n;
       n = n.parentElement;
     }
-    var target = (n && n !== document.body) ? n : (document.scrollingElement || root);
-    var steps = 0;
-    (function step() {
-      target.scrollBy(0, target.clientHeight || window.innerHeight);
-      if (++steps < 4) setTimeout(step, 350);
-    })();
+    return document.scrollingElement || root;
+  }
+  window.__lumenReelSync = function (i) {
+    var t = reelScroller();
+    var h = t.clientHeight || window.innerHeight;
+    t.scrollTop = Math.max(0, i) * h;
+  };
+  window.__lumenReelMore = function () {
+    var t = reelScroller();
+    t.scrollTop = t.scrollHeight;
   };
   // Press Instagram's own buttons on a post page: like, save, follow.
   window.__lumenAct = function (kind, want) {
@@ -256,6 +260,7 @@
     '::-webkit-scrollbar { display: none; }',
     '.lumen-hide { display: none !important; }',
     '.lumen-igbar { opacity: 0 !important; pointer-events: none !important; }',
+    '.lumen-row-hidden { display: none !important; }',
     'html.lumen-focus a[href="/reels/"], html.lumen-focus a[href^="/explore"] { display: none !important; }',
     'html.lumen-focus .lumen-suggested { display: none !important; }',
     'html.lumen-cards main article { border-radius: 18px !important; overflow: hidden !important;',
@@ -449,7 +454,7 @@
       var img = r.querySelector('img');
       if (!img) continue;
       var ir = img.getBoundingClientRect();
-      if (ir.width < 36) continue;
+      if (ir.width < 36 && !r.closest('.lumen-row-hidden')) continue;
       var lines = (r.innerText || '').split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
       if (lines.length < 2 || lines[0].length > 60) continue;
       if (/^(your note|notes?|messages|requests)$/i.test(lines[0])) continue;
@@ -486,6 +491,71 @@
       post({ type: 'inbox', items: items });
     }
   }
+  function rowFor(el) {
+    if (!el || location.pathname.indexOf('/direct/inbox') !== 0) return null;
+    var rows = inboxRows();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].el === el || rows[i].el.contains(el)) return rows[i];
+    }
+    return null;
+  }
+  function isUnread(row) {
+    var spans = row.el.querySelectorAll('span');
+    for (var s = 0; s < spans.length; s++) {
+      if ((spans[s].textContent || '').trim() === row.lines[0]) {
+        return parseInt(getComputedStyle(spans[s]).fontWeight, 10) >= 600;
+      }
+    }
+    return false;
+  }
+  function itemOf(el, rows) {
+    var n = el;
+    while (n.parentElement && n.parentElement !== document.body) {
+      var p = n.parentElement, holdsOther = false;
+      for (var i = 0; i < rows.length && !holdsOther; i++) {
+        if (rows[i].el !== el && p.contains(rows[i].el)) holdsOther = true;
+      }
+      if (holdsOther) break;
+      n = p;
+    }
+    return n;
+  }
+  // Lumen's inbox filters, applied to Instagram's real chat list.
+  var inboxView = { mode: 'all', show: [], hidden: [], pad: 0 };
+  window.__lumenInboxView = function (view) {
+    if (view) inboxView = view;
+    applyInboxView();
+  };
+  function applyInboxView() {
+    if (location.pathname.indexOf('/direct/inbox') !== 0) return;
+    var rows = inboxRows();
+    if (!rows.length) return;
+    var hidden = {}, show = {};
+    (inboxView.hidden || []).forEach(function (t) { hidden[t] = 1; });
+    (inboxView.show || []).forEach(function (t) { show[t] = 1; });
+    for (var i = 0; i < rows.length; i++) {
+      var title = rows[i].lines[0];
+      var visible;
+      if (inboxView.mode === 'only') visible = !!show[title];
+      else if (inboxView.mode === 'unread') visible = !hidden[title] && isUnread(rows[i]);
+      else visible = !hidden[title];
+      itemOf(rows[i].el, rows).classList.toggle('lumen-row-hidden', !visible);
+    }
+    var sp = scrollParent(rows[0].el);
+    var pad = (inboxView.pad || 0) + 'px';
+    if (sp.style.paddingBottom !== pad) sp.style.paddingBottom = pad;
+  }
+  window.__lumenOpenRow = function (title) {
+    var rows = inboxRows();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].lines[0] === title) {
+        try { sessionStorage.setItem('__lumen_open', title); } catch (e) {}
+        rows[i].el.click();
+        return 'done';
+      }
+    }
+    return 'missing';
+  };
   window.__lumenInboxMore = function () {
     var rows = inboxRows();
     if (!rows.length) return;
@@ -663,12 +733,18 @@
   // Touch: long-press to save media or share a post, pinch to zoom,
   // swipe down to dismiss the keyboard in DMs.
   // ---------------------------------------------------------------
-  var pressTimer = null, startX = 0, startY = 0, pressShare = null, kbY = null;
+  var pressTimer = null, startX = 0, startY = 0, pressShare = null, pressRow = null, kbY = null;
   var suppressUntil = 0, lastZoom = 0;
   function cancelPress() { clearTimeout(pressTimer); pressTimer = null; }
 
   function longPress() {
     pressTimer = null;
+    if (pressRow) {
+      suppressUntil = Date.now() + 800;
+      post({ type: 'rowMenu', title: pressRow.lines[0], avatar: pressRow.img.currentSrc || pressRow.img.src,
+             unread: isUnread(pressRow) });
+      return;
+    }
     if (pressShare) {
       var art = pressShare.closest('article');
       var link = art && art.querySelector('a[href*="/p/"], a[href*="/reel/"]');
@@ -706,6 +782,7 @@
     startY = e.touches[0].clientY;
     var target = e.target && e.target.closest ? e.target : null;
     pressShare = target ? target.closest('[aria-label^="Share"]') : null;
+    pressRow = target ? rowFor(target) : null;
     var ae = document.activeElement;
     kbY = (location.pathname.indexOf('/direct/') === 0 && ae &&
            (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable) &&
@@ -736,6 +813,8 @@
   document.addEventListener('click', function (e) {
     if (!e.isTrusted || !e.target || !e.target.closest) return;
     if (e.target.closest('a[href]')) saveScroll();
+    var tappedRow = rowFor(e.target);
+    if (tappedRow) { try { sessionStorage.setItem('__lumen_open', tappedRow.lines[0]); } catch (x) {} }
     var t = e.target.closest('button, [role="button"], a, [role="link"], [role="tab"]');
     if (!t) return;
     var now = Date.now();
@@ -762,6 +841,7 @@
       routeCheck(false);
       reportChrome(false);
       scrapeInbox();
+      applyInboxView();
     } catch (e) {}
   }
   function schedule() {
