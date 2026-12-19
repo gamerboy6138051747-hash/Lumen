@@ -3,6 +3,9 @@ import WebKit
 import Photos
 import UIKit
 
+/// Keeps one live Instagram page per tab (like the real app keeps each tab
+/// alive), so switching tabs is instant and keeps your place. A hidden page
+/// feeds reel data to the native reels player.
 struct InstagramWebView: UIViewRepresentable {
     @ObservedObject var page: PageModel
     @ObservedObject var settings: LumenSettings
@@ -11,54 +14,14 @@ struct InstagramWebView: UIViewRepresentable {
         Coordinator(page: page)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-
-        // Reels/videos play inline and autoplay like the real app.
-        config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
-        config.preferences.isElementFullscreenEnabled = true
-
-        // Identify exactly like Safari on this iPhone: WebKit writes the real
-        // OS part of the user agent, and we add Safari's own ending to it.
-        let safariVersion = UIDevice.current.systemVersion
-            .split(separator: ".").prefix(2).joined(separator: ".")
-        config.applicationNameForUserAgent = "Version/\(safariVersion) Mobile/15E148 Safari/604.1"
-        config.userContentController.add(context.coordinator, name: "lumen")
-
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
-        webView.allowsBackForwardNavigationGestures = true
-        webView.allowsLinkPreview = false
-        webView.isOpaque = false
-        webView.backgroundColor = .black
-        webView.scrollView.backgroundColor = .black
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.overrideUserInterfaceStyle = .dark
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        if #available(iOS 16.4, *) { webView.isInspectable = true }
-
-        // Pull to refresh, tinted with the accent colour.
-        let refresh = UIRefreshControl()
-        refresh.tintColor = settings.accent.uiColor
-        refresh.addTarget(context.coordinator,
-                          action: #selector(Coordinator.pullToRefresh(_:)),
-                          for: .valueChanged)
-        webView.scrollView.refreshControl = refresh
-
-        let coordinator = context.coordinator
-        coordinator.attach(webView, refresh: refresh)
-        page.webView = webView
-        coordinator.installScripts(settings)
-        coordinator.applied = Coordinator.Snapshot(settings)
-        coordinator.applyBlocking(settings.blockTracking) {
-            coordinator.startLoading()
-        }
-        return webView
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .black
+        context.coordinator.setUp(container: container, settings: settings)
+        return container
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
+    func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.sync(settings)
     }
 
@@ -80,20 +43,33 @@ struct InstagramWebView: UIViewRepresentable {
         let page: PageModel
         var applied: Snapshot?
 
-        private weak var webView: WKWebView?
-        private var refresh: UIRefreshControl?
-        private var urlObservation: NSKeyValueObservation?
+        private weak var container: UIView?
+        private let config = WKWebViewConfiguration()
+        private var tabs: [String: WKWebView] = [:]
+        private var refreshes: [String: UIRefreshControl] = [:]
+        private var observations: [NSKeyValueObservation] = []
+        private var loaded = Set<String>()
+        private var activeID = "home"
         private var ruleList: WKContentRuleList?
         private var didReportLoaded = false
+        private var lastMoreReels = Date.distantPast
+        private var likeQueue: [(code: String, like: Bool)] = []
+        private var likeBusy = false
         private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
         private let noticeFeedback = UINotificationFeedbackGenerator()
+
+        private lazy var actionWebView: WKWebView = {
+            let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+            webView.navigationDelegate = self
+            return webView
+        }()
 
         private lazy var scriptSources: [String] = ["shield", "lumen"].compactMap { name in
             guard let url = Bundle.main.url(forResource: name, withExtension: "js") else { return nil }
             return try? String(contentsOf: url, encoding: .utf8)
         }
 
-        private static let homeURL = URL(string: "https://www.instagram.com/")!
+        private static let base = "https://www.instagram.com"
         // Hosts that stay inside Lumen; any other link opens in Safari.
         private static let insideHosts = ["instagram.com", "cdninstagram.com", "facebook.com",
                                           "fbcdn.net", "fbsbx.com"]
@@ -102,20 +78,184 @@ struct InstagramWebView: UIViewRepresentable {
             self.page = page
         }
 
-        func attach(_ webView: WKWebView, refresh: UIRefreshControl) {
-            self.webView = webView
-            self.refresh = refresh
-            // DM threads scroll inside the page; pulling down there should load
-            // older messages, not reload the app.
-            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+        // MARK: Setup
+
+        func setUp(container: UIView, settings: LumenSettings) {
+            self.container = container
+
+            // Reels/videos play inline and autoplay like the real app.
+            config.allowsInlineMediaPlayback = true
+            config.mediaTypesRequiringUserActionForPlayback = []
+            config.preferences.isElementFullscreenEnabled = true
+            // Identify exactly like Safari on this iPhone.
+            let safariVersion = UIDevice.current.systemVersion
+                .split(separator: ".").prefix(2).joined(separator: ".")
+            config.applicationNameForUserAgent = "Version/\(safariVersion) Mobile/15E148 Safari/604.1"
+            config.userContentController.add(self, name: "lumen")
+            installScripts(settings)
+            applied = Snapshot(settings)
+
+            page.onSelectTab = { [weak self] id, path in self?.select(id, path: path) }
+            page.onOpen = { [weak self] url in self?.open(url) }
+            page.onMoreReels = { [weak self] in self?.moreReels() }
+            page.onLike = { [weak self] code, like in self?.queueLike(code, like) }
+            page.onSaveVideo = { [weak self] url in self?.save(url, isVideo: true) }
+            page.onShare = { [weak self] url in self?.presentShare(url) }
+            page.makeSheetWebView = { [weak self] in self?.makeSheetWebView() ?? WKWebView() }
+
+            NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
+                                                   name: UIApplication.didReceiveMemoryWarningNotification,
+                                                   object: nil)
+
+            applyBlocking(settings.blockTracking) { [weak self] in
                 guard let self = self else { return }
-                let inDMs = view.url?.path.hasPrefix("/direct") ?? false
-                view.scrollView.refreshControl = inDMs ? nil : self.refresh
+                self.page.didStartLoad = true
+                if let url = self.page.pendingURL {
+                    self.page.pendingURL = nil
+                    self.open(url)
+                } else {
+                    self.select("home", path: "/")
+                }
             }
         }
 
-        private func isInside(_ host: String) -> Bool {
-            Self.insideHosts.contains { host == $0 || host.hasSuffix("." + $0) }
+        private func style(_ webView: WKWebView) {
+            webView.navigationDelegate = self
+            webView.uiDelegate = self
+            webView.allowsBackForwardNavigationGestures = true
+            webView.allowsLinkPreview = false
+            webView.isOpaque = false
+            webView.backgroundColor = .black
+            // No white behind swipe-back or before the page draws.
+            webView.underPageBackgroundColor = .black
+            webView.scrollView.backgroundColor = .black
+            webView.scrollView.contentInsetAdjustmentBehavior = .never
+            webView.overrideUserInterfaceStyle = .dark
+            if #available(iOS 16.4, *) { webView.isInspectable = true }
+        }
+
+        private func makeTab(_ id: String, url: URL) -> WKWebView {
+            let webView = WKWebView(frame: container?.bounds ?? .zero, configuration: config)
+            webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            style(webView)
+
+            if id == "reels" {
+                // The reels feeder stays in the window (so Instagram keeps
+                // loading) but invisible behind everything.
+                webView.alpha = 0.02
+                webView.isUserInteractionEnabled = false
+                container?.insertSubview(webView, at: 0)
+            } else {
+                let refresh = UIRefreshControl()
+                refresh.tintColor = LumenSettings.shared.accent.uiColor
+                refresh.addTarget(self, action: #selector(pullToRefresh(_:)), for: .valueChanged)
+                webView.scrollView.refreshControl = refresh
+                refreshes[id] = refresh
+                // DM threads scroll inside the page; pulling down there should
+                // load older messages, not reload the tab.
+                observations.append(webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+                    guard let self = self else { return }
+                    let inDMs = view.url?.path.hasPrefix("/direct") ?? false
+                    view.scrollView.refreshControl = inDMs ? nil : self.refreshes[id]
+                })
+                webView.isHidden = true
+                container?.addSubview(webView)
+            }
+            tabs[id] = webView
+            webView.load(URLRequest(url: url))
+            return webView
+        }
+
+        private func makeSheetWebView() -> WKWebView {
+            let webView = WKWebView(frame: .zero, configuration: config)
+            style(webView)
+            return webView
+        }
+
+        private func tabID(of webView: WKWebView) -> String? {
+            tabs.first(where: { $0.value === webView })?.key
+        }
+
+        // MARK: Tabs
+
+        func select(_ id: String, path: String) {
+            if id == "reels" {
+                ensureFeeder()
+                if activeID != "reels", let current = tabs[activeID] {
+                    current.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
+                }
+                activeID = "reels"
+                page.activeTab = "reels"
+                page.path = "/reels/"
+                page.tabLoading = false
+                return
+            }
+            if id == activeID, let current = tabs[id], loaded.contains(id) {
+                // Tapping the open tab goes back to its top level, then scrolls up.
+                current.evaluateJavaScript("window.__lumenGo && window.__lumenGo(\(PageModel.jsString(path)))")
+                return
+            }
+            let webView = tabs[id] ?? makeTab(id, url: URL(string: Self.base + path)!)
+            activate(id, webView, fallbackPath: path)
+        }
+
+        private func activate(_ id: String, _ webView: WKWebView, fallbackPath: String) {
+            let previous = activeID
+            activeID = id
+            page.activeTab = id
+            page.webView = webView
+            page.tabLoading = !loaded.contains(id)
+            if let current = webView.url?.path, !current.isEmpty {
+                page.path = current
+            } else {
+                page.path = fallbackPath
+            }
+            for (key, other) in tabs where key != id && key != "reels" {
+                other.isHidden = true
+            }
+            webView.isHidden = false
+            container?.bringSubviewToFront(webView)
+            if previous != id, previous != "reels", let old = tabs[previous] {
+                old.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
+            }
+            webView.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(true)")
+        }
+
+        func open(_ url: URL) {
+            let id = url.path.hasPrefix("/direct") ? "dm" : "home"
+            if let webView = tabs[id] {
+                webView.load(URLRequest(url: url))
+                activate(id, webView, fallbackPath: url.path)
+            } else {
+                activate(id, makeTab(id, url: url), fallbackPath: url.path)
+            }
+        }
+
+        private func ensureFeeder() {
+            guard tabs["reels"] == nil else { return }
+            _ = makeTab("reels", url: URL(string: Self.base + "/reels/?lumen_feeder=1")!)
+        }
+
+        private func moreReels() {
+            guard Date().timeIntervalSince(lastMoreReels) > 2 else { return }
+            lastMoreReels = Date()
+            ensureFeeder()
+            tabs["reels"]?.evaluateJavaScript("window.__lumenReelMore && window.__lumenReelMore()")
+        }
+
+        @objc private func memoryWarning() {
+            for (id, webView) in tabs where id != activeID && id != "home" {
+                webView.removeFromSuperview()
+                tabs[id] = nil
+                refreshes[id] = nil
+                loaded.remove(id)
+            }
+        }
+
+        @objc func pullToRefresh(_ sender: UIRefreshControl) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            (sender.superview?.superview as? WKWebView)?.reload()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { sender.endRefreshing() }
         }
 
         // MARK: Scripts, settings and blocking
@@ -134,7 +274,7 @@ struct InstagramWebView: UIViewRepresentable {
         }
 
         func installScripts(_ s: LumenSettings) {
-            guard let controller = webView?.configuration.userContentController else { return }
+            let controller = config.userContentController
             controller.removeAllUserScripts()
             controller.addUserScript(WKUserScript(source: "window.__lumenConfig = \(configJSON(s));",
                                                   injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -148,15 +288,21 @@ struct InstagramWebView: UIViewRepresentable {
             guard let old = applied, now != old else { return }
             applied = now
             installScripts(s)
-            refresh?.tintColor = s.accent.uiColor
-            page.run("window.__lumenApply && window.__lumenApply(\(configJSON(s)))")
+            refreshes.values.forEach { $0.tintColor = s.accent.uiColor }
+            let js = "window.__lumenApply && window.__lumenApply(\(configJSON(s)))"
+            tabs.values.forEach { $0.evaluateJavaScript(js) }
             if now.block != old.block {
-                applyBlocking(now.block) { [weak self] in self?.webView?.reload() }
+                applyBlocking(now.block) { [weak self] in
+                    self?.tabs.values.forEach { $0.reload() }
+                }
+            }
+            if now.focus && activeID == "reels" {
+                select("home", path: "/")
             }
         }
 
         func applyBlocking(_ on: Bool, then done: @escaping () -> Void) {
-            guard let controller = webView?.configuration.userContentController else { done(); return }
+            let controller = config.userContentController
             controller.removeAllContentRuleLists()
             guard on else { done(); return }
             if let list = ruleList {
@@ -178,50 +324,51 @@ struct InstagramWebView: UIViewRepresentable {
             }
         }
 
-        func startLoading() {
-            guard !page.didStartLoad, let webView = webView else { return }
-            page.didStartLoad = true
-            webView.load(URLRequest(url: page.pendingURL ?? Self.homeURL))
-            page.pendingURL = nil
-        }
-
-        @objc func pullToRefresh(_ sender: UIRefreshControl) {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            webView?.reload()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { sender.endRefreshing() }
-        }
-
         // MARK: Navigation
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            refresh?.endRefreshing()
-            if page.offline { page.offline = false }
-            // Remember the exact Safari user agent for the DM poller.
-            webView.evaluateJavaScript("navigator.userAgent") { result, _ in
-                if let ua = result as? String {
-                    UserDefaults.standard.set(ua, forKey: "lumenUserAgent")
-                }
+            guard let id = tabID(of: webView) else { return }
+            refreshes[id]?.endRefreshing()
+            loaded.insert(id)
+            if id == activeID {
+                page.tabLoading = false
+                if page.offline { page.offline = false }
+            } else if id != "reels" {
+                webView.evaluateJavaScript("window.__lumenSetActive && window.__lumenSetActive(false)")
             }
             guard !didReportLoaded else { return }
             didReportLoaded = true
-            DispatchQueue.main.async {
-                self.page.pageLoaded = true
+            page.pageLoaded = true
+            // Warm up Messages and Reels so the first switch to them is instant.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self = self, self.page.loggedIn, self.tabs["dm"] == nil else { return }
+                _ = self.makeTab("dm", url: URL(string: Self.base + "/direct/inbox/")!)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self = self, self.page.loggedIn, !LumenSettings.shared.focus else { return }
+                self.ensureFeeder()
             }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            refresh?.endRefreshing()
+            if let id = tabID(of: webView) { refreshes[id]?.endRefreshing() }
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            refresh?.endRefreshing()
+            guard let id = tabID(of: webView) else { return }
+            refreshes[id]?.endRefreshing()
             let ns = error as NSError
             let offlineCodes = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
                                 NSURLErrorDataNotAllowed, NSURLErrorCannotFindHost, NSURLErrorTimedOut]
-            if ns.domain == NSURLErrorDomain, offlineCodes.contains(ns.code) {
+            if id == activeID, ns.domain == NSURLErrorDomain, offlineCodes.contains(ns.code) {
                 page.offline = true
                 page.pageLoaded = true
+                page.tabLoading = false
             }
+        }
+
+        private func isInside(_ host: String) -> Bool {
+            Self.insideHosts.contains { host == $0 || host.hasSuffix("." + $0) }
         }
 
         func webView(_ webView: WKWebView,
@@ -290,11 +437,16 @@ struct InstagramWebView: UIViewRepresentable {
                                    didReceive message: WKScriptMessage) {
             guard let body = message.body as? [String: Any],
                   let type = body["type"] as? String else { return }
+            let sender = message.webView
             switch type {
             case "tap":
-                tapFeedback.impactOccurred(intensity: 0.6)
+                if let sender = sender, sender === tabs[activeID] { tapFeedback.impactOccurred(intensity: 0.6) }
             case "chrome":
-                updateChrome(body)
+                updateChrome(body, from: sender)
+            case "reels":
+                guard let sender = sender, sender === tabs["reels"],
+                      let raw = body["items"] as? [[String: Any]] else { return }
+                page.addReels(raw.compactMap { Self.reel(from: $0) })
             case "zoom":
                 guard let link = body["url"] as? String, let url = URL(string: link) else { return }
                 UIImpactFeedbackGenerator(style: .soft).impactOccurred()
@@ -312,23 +464,88 @@ struct InstagramWebView: UIViewRepresentable {
             }
         }
 
-        private func updateChrome(_ body: [String: Any]) {
-            let bar = body["bar"] as? Bool ?? false
-            if page.showNativeBar != bar { page.showNativeBar = bar }
-            if let path = body["path"] as? String, page.path != path { page.path = path }
-            if let user = body["username"] as? String, !user.isEmpty, page.username != user { page.username = user }
+        private static func reel(from d: [String: Any]) -> ReelItem? {
+            guard let code = d["code"] as? String,
+                  let link = d["video"] as? String,
+                  let video = URL(string: link) else { return nil }
+            return ReelItem(code: code,
+                            mediaID: d["id"] as? String ?? "",
+                            video: video,
+                            poster: (d["poster"] as? String).flatMap { URL(string: $0) },
+                            user: d["user"] as? String ?? "",
+                            avatar: (d["avatar"] as? String).flatMap { URL(string: $0) },
+                            caption: d["caption"] as? String ?? "",
+                            likes: (d["likes"] as? NSNumber)?.intValue ?? 0,
+                            comments: (d["comments"] as? NSNumber)?.intValue ?? 0,
+                            liked: d["liked"] as? Bool ?? false)
+        }
+
+        private func updateChrome(_ body: [String: Any], from sender: WKWebView?) {
+            guard let sender = sender, sender !== tabs["reels"] else { return }
+            if (body["loggedIn"] as? Bool) == true, !page.loggedIn { page.loggedIn = true }
+            if let user = body["username"] as? String, !user.isEmpty, page.username != user {
+                page.username = user
+                UserDefaults.standard.set(user, forKey: "lumen.username")
+            }
             if let link = body["avatar"] as? String, let url = URL(string: link), page.avatarURL != url {
                 page.avatarURL = url
             }
-            let dm = (body["dm"] as? NSNumber)?.intValue ?? 0
-            if page.dmBadge != dm { page.dmBadge = dm }
+            if (body["dmFound"] as? Bool) == true {
+                let dm = (body["dm"] as? NSNumber)?.intValue ?? 0
+                if page.dmBadge != dm {
+                    page.dmBadge = dm
+                    NotificationPoller.shared.noteUnread(dm)
+                }
+            }
+            // Path and sign-in state only from the tab on screen.
+            guard sender === tabs[activeID] else { return }
+            if let logged = body["loggedIn"] as? Bool, page.loggedIn != logged { page.loggedIn = logged }
+            if let path = body["path"] as? String, page.path != path { page.path = path }
         }
 
+        // MARK: Likes for the reels player
+
+        private func queueLike(_ code: String, _ like: Bool) {
+            likeQueue.append((code: code, like: like))
+            runNextLike()
+        }
+
+        private func runNextLike() {
+            guard !likeBusy, !likeQueue.isEmpty else { return }
+            likeBusy = true
+            let job = likeQueue.removeFirst()
+            // The feeder flag keeps this invisible page from playing sound.
+            actionWebView.load(URLRequest(url: URL(string: Self.base + "/reel/\(job.code)/?lumen_feeder=1")!))
+            tryLike(job, attempt: 0)
+        }
+
+        private func tryLike(_ job: (code: String, like: Bool), attempt: Int) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self = self else { return }
+                let js = "window.__lumenLikeHere ? window.__lumenLikeHere(\(job.like)) : 'missing'"
+                self.actionWebView.evaluateJavaScript(js) { result, _ in
+                    let state = result as? String ?? "missing"
+                    if state == "missing" && attempt < 16 {
+                        self.tryLike(job, attempt: attempt + 1)
+                        return
+                    }
+                    if state == "missing" {
+                        self.page.revertLike(job.code)
+                        self.page.showNotice("Couldn\u{2019}t reach Instagram to like that")
+                    }
+                    self.likeBusy = false
+                    self.runNextLike()
+                }
+            }
+        }
+
+        // MARK: Share and save
+
         private func presentShare(_ url: URL) {
-            guard var top = webView?.window?.rootViewController else { return }
+            guard var top = container?.window?.rootViewController else { return }
             while let next = top.presentedViewController { top = next }
             let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            sheet.popoverPresentationController?.sourceView = webView
+            sheet.popoverPresentationController?.sourceView = container
             top.present(sheet, animated: true)
         }
 
@@ -338,8 +555,6 @@ struct InstagramWebView: UIViewRepresentable {
                 self.page.toast(message)
             }
         }
-
-        // MARK: Save to Photos
 
         private func save(_ url: URL, isVideo: Bool) {
             page.toast("Saving\u{2026}")
