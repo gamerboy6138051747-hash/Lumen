@@ -49,6 +49,11 @@ final class PageModel: ObservableObject {
     @Published var chats: [ChatSession] = []
     @Published var expandedChat: UUID?
     @Published var notice: String?
+    /// Long-press menu for a chat in the real inbox.
+    @Published var rowMenu: InboxThread?
+    /// "" = new category from the inbox; a chat name = new category for that chat.
+    @Published var categoryPrompt: String?
+    @Published var categoryMenu: String?
 
     // Reels player
     @Published var reels: [ReelItem] = []
@@ -279,50 +284,34 @@ struct ContentView: View {
     @EnvironmentObject var page: PageModel
     @EnvironmentObject var settings: LumenSettings
     @Environment(\.scenePhase) private var scenePhase
+    @State private var newCategoryName = ""
 
     var body: some View {
         ZStack(alignment: .bottom) {
             settings.theme.background.ignoresSafeArea()
+                .confirmationDialog(page.categoryMenu ?? "",
+                                    isPresented: Binding(get: { page.categoryMenu != nil },
+                                                         set: { if !$0 { page.categoryMenu = nil } }),
+                                    titleVisibility: .visible,
+                                    presenting: page.categoryMenu) { name in
+                    Button("Delete category", role: .destructive) { InboxStore.shared.removeCategory(name) }
+                    Button("Cancel", role: .cancel) {}
+                }
 
             // One live page per tab. The page sits inside the safe area and
             // moves up with the keyboard, keeping the DM composer above it.
             InstagramWebView(page: page, settings: settings)
 
-            if page.tabLoading && page.pageLoaded && !page.offline && page.activeTab != "reels" {
+            if page.tabLoading && page.pageLoaded && !page.offline {
                 TabLoader()
                     .transition(.opacity)
                     .zIndex(0.5)
-            }
-
-            if page.activeTab == "reels" && page.pageLoaded {
-                ReelsScreen()
-                    .ignoresSafeArea()
-                    .transition(.opacity)
-                    .zIndex(0.8)
-            }
-
-            if page.activeTab == "dm" && page.pageLoaded && !page.offline {
-                InboxScreen()
-                    .transition(.opacity)
-                    .zIndex(0.8)
             }
 
             if page.barVisible {
                 NativeTabBar()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(1)
-            }
-
-            if !page.chats.isEmpty && page.expandedChat == nil && page.pageLoaded {
-                ChatHeads()
-                    .transition(.scale.combined(with: .opacity))
-                    .zIndex(1.2)
-            }
-
-            if page.expandedChat != nil {
-                ChatPanel()
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .zIndex(1.4)
             }
 
             if settings.theme.isOverride {
@@ -356,6 +345,38 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.3), value: page.offline)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: page.expandedChat)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: page.chats.count)
+        .confirmationDialog(page.rowMenu?.title ?? "",
+                            isPresented: Binding(get: { page.rowMenu != nil },
+                                                 set: { if !$0 { page.rowMenu = nil } }),
+                            titleVisibility: .visible,
+                            presenting: page.rowMenu) { thread in
+            let store = InboxStore.shared
+            Button(store.pinned.contains(thread.title) ? "Unpin" : "Pin") { store.togglePin(thread.title) }
+            Button(store.hidden.contains(thread.title) ? "Unhide" : "Hide") { store.toggleHide(thread.title) }
+            ForEach(store.categories, id: \.self) { name in
+                Button(store.assignment[thread.title] == name ? "In \(name) \u{2713}" : "Move to \(name)") {
+                    store.assign(thread.title, to: store.assignment[thread.title] == name ? nil : name)
+                }
+            }
+            Button("New category\u{2026}") {
+                let title = thread.title
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { page.categoryPrompt = title }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("New category",
+               isPresented: Binding(get: { page.categoryPrompt != nil },
+                                    set: { if !$0 { page.categoryPrompt = nil } })) {
+            TextField("Name", text: $newCategoryName)
+            Button("Add") {
+                let title = page.categoryPrompt ?? ""
+                let name = newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+                InboxStore.shared.addCategory(name)
+                if !title.isEmpty && !name.isEmpty { InboxStore.shared.assign(title, to: name) }
+                newCategoryName = ""
+            }
+            Button("Cancel", role: .cancel) { newCategoryName = "" }
+        }
         .sheet(isPresented: $page.showSettings) {
             SettingsSheet()
                 .environmentObject(settings)
