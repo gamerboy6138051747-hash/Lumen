@@ -211,6 +211,7 @@ struct GlitchFlash: View {
 struct NativeTabBar: View {
     @EnvironmentObject var page: PageModel
     @EnvironmentObject var settings: LumenSettings
+    @Namespace private var glide
 
     private struct Tab: Identifiable {
         let id: String
@@ -250,15 +251,18 @@ struct NativeTabBar: View {
                 }
             }
             .padding(.horizontal, 6)
-            .frame(height: 58)
+            .frame(height: 54)
             .themedPanel(Capsule())
+            .shadow(color: Color.black.opacity(0.35), radius: 16, y: 6)
 
             RingButton()
-                .frame(width: 58, height: 58)
+                .frame(width: 54, height: 54)
                 .themedPanel(Circle())
+                .shadow(color: Color.black.opacity(0.35), radius: 16, y: 6)
         }
         .padding(.horizontal, 16)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: settings.focus)
+        .animation(.spring(response: 0.38, dampingFraction: 0.78), value: page.activeTab)
     }
 
     @ViewBuilder
@@ -296,11 +300,28 @@ struct NativeTabBar: View {
                     }
             }
             if override {
-                Rectangle()
-                    .fill(active ? settings.accent.color : Color.clear)
-                    .frame(width: 16, height: 2)
+                ZStack {
+                    Color.clear.frame(width: 16, height: 2)
+                    if active {
+                        Rectangle()
+                            .fill(settings.accent.color)
+                            .frame(width: 16, height: 2)
+                            .matchedGeometryEffect(id: "glide-o", in: glide)
+                    }
+                }
             }
         }
+        .frame(width: 52, height: 38)
+        .background {
+            // The highlight glides between tabs.
+            if active && !override {
+                Capsule()
+                    .fill(settings.accent.color.opacity(0.2))
+                    .overlay(Capsule().stroke(settings.accent.lightColor.opacity(0.25), lineWidth: 0.5))
+                    .matchedGeometryEffect(id: "glide", in: glide)
+            }
+        }
+        .scaleEffect(active ? 1 : 0.94)
     }
 }
 
