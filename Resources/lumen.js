@@ -546,7 +546,7 @@
   // (photo carousels, sideways lists, open sheets, typing, chats, stories).
   window.__lumenCanSwipe = function (x, y) {
     var p = location.pathname;
-    if (p.indexOf('/direct/t/') === 0 || p.indexOf('/stories/') === 0) return false;
+    if (creatingNow || p.indexOf('/direct/t/') === 0 || p.indexOf('/stories/') === 0) return false;
     var ae = document.activeElement;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return false;
     for (var n = document.elementFromPoint(x, y), d = 0; n && n !== document.body && d < 25; n = n.parentElement, d++) {
@@ -558,6 +558,102 @@
       if (/(auto|scroll)/.test(cs.overflowX) && n.scrollWidth > n.clientWidth + 24 && n.clientWidth > 120) return false;
     }
     return true;
+  };
+
+  // ---------------------------------------------------------------
+  // Creating: Instagram's story and post screens (and stories) get the
+  // page to themselves. Lumen's styling, gestures and bar step aside.
+  // ---------------------------------------------------------------
+  var creatingNow = false, coreStyle = null;
+  function isCreating() {
+    var p = location.pathname;
+    if (p.indexOf('/create') === 0 || p.indexOf('/stories/') === 0) return true;
+    // Some editors open as a full-screen sheet without changing the address.
+    var c = document.querySelector('[role="dialog"] canvas');
+    if (!c) return false;
+    var r = c.getBoundingClientRect();
+    return r.width * r.height > window.innerWidth * window.innerHeight * 0.35;
+  }
+  function creatorMode() {
+    var on = isCreating();
+    var s = document.getElementById('lumen-style');
+    var media = on ? 'not all' : 'all';
+    if (s && s.media !== media) s.media = media;
+    if (!coreStyle && document.head) {
+      coreStyle = document.createElement('style');
+      coreStyle.id = 'lumen-core';
+      coreStyle.textContent = '.lumen-hide { display: none !important; }';
+      document.head.appendChild(coreStyle);
+    }
+    if (on === creatingNow) return;
+    creatingNow = on;
+    root.classList.toggle('lumen-create', on);
+    if (active) post({ type: 'creating', on: on });
+  }
+
+  // ---------------------------------------------------------------
+  // Stories: Lumen's composer feeds Instagram's own story upload. Tapping
+  // Instagram's story button opens the composer instead of the bare picker.
+  // ---------------------------------------------------------------
+  var lastTapText = '', lastTapAt = 0, storyInput = null, storyFile = null, storyAt = 0;
+  document.addEventListener('click', function (e) {
+    var el = e.target && e.target.closest ? e.target.closest('a, button, [role="button"], [role="menuitem"], [aria-label]') : null;
+    if (!el) return;
+    lastTapText = (el.getAttribute('aria-label') || '') + ' ' + label(el).slice(0, 60);
+    lastTapAt = Date.now();
+  }, true);
+  function feedInput(input, file) {
+    try {
+      var dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch (e) {
+      window.__lumenToast('Instagram didn\u2019t take it, try its story button');
+    }
+  }
+  var nativeClick = HTMLInputElement.prototype.click;
+  HTMLInputElement.prototype.click = function () {
+    if (this.type === 'file' && !quiet && /image|^$/.test(this.accept || '')) {
+      if (storyFile && Date.now() - storyAt < 120000) {
+        var ready = storyFile;
+        storyFile = null;
+        feedInput(this, ready);
+        return;
+      }
+      if (Date.now() - lastTapAt < 3000 && /story/i.test(lastTapText)) {
+        storyInput = this;
+        post({ type: 'storyPick' });
+        return;
+      }
+    }
+    return nativeClick.apply(this, arguments);
+  };
+  window.__lumenStoryFile = function (b64) {
+    var bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var file = new File([bytes], 'story.jpg', { type: 'image/jpeg', lastModified: Date.now() });
+    if (storyInput && document.contains(storyInput)) {
+      var input = storyInput;
+      storyInput = null;
+      feedInput(input, file);
+      return 'fed';
+    }
+    storyInput = null;
+    storyFile = file;
+    storyAt = Date.now();
+    var cands = document.querySelectorAll('[aria-label], [role="menuitem"], button, [role="button"]');
+    for (var j = 0; j < cands.length; j++) {
+      var t = (cands[j].getAttribute('aria-label') || '') + ' ' + label(cands[j]).slice(0, 60);
+      if (/add to (your )?story|new story|create story/i.test(t) && cands[j].getClientRects().length) {
+        lastTapText = 'story';
+        lastTapAt = Date.now();
+        (cands[j].closest('a, button, [role="button"], [role="menuitem"]') || cands[j]).click();
+        return 'started';
+      }
+    }
+    return 'waiting';
   };
 
   // Instagram's top bar becomes frosted glass.
@@ -580,7 +676,7 @@
     if (barDown) { barDown = false; post({ type: 'scroll', down: false }); }
   }
   document.addEventListener('scroll', function (e) {
-    if (!active || quiet || feeder) return;
+    if (!active || quiet || feeder || creatingNow) return;
     var p = location.pathname;
     if (p.indexOf('/reel') === 0 || p.indexOf('/direct/t/') === 0) { showBar(); return; }
     var t = (e.target === document || e.target === document.body) ? (document.scrollingElement || root) : e.target;
@@ -599,6 +695,7 @@
     showBar();
     lastHeavy = 0;
     scrollEl = null;
+    if (creatingNow) return;
     if (quiet || feeder || location.pathname.indexOf('/reel') === 0) return;
     setTimeout(function () {
       var m = document.querySelector('main') || document.body;
@@ -669,6 +766,7 @@
     } else {
       reportChrome(true);
       lastHeavy = 0;
+      post({ type: 'creating', on: creatingNow });
       if (root.classList.contains('lumen-reels')) setTimeout(resumeReel, 60);
     }
   };
@@ -716,7 +814,7 @@
     saveScroll();
     var out = pushState.apply(this, arguments);
     if (active && !quiet) startProgress();
-    requestAnimationFrame(function () { routeCheck(false); pageEnter(); });
+    requestAnimationFrame(function () { creatorMode(); routeCheck(false); pageEnter(); });
     return out;
   };
   window.addEventListener('popstate', function () {
@@ -775,6 +873,8 @@
   }
 
   document.addEventListener('touchstart', function (e) {
+    // No pinch-zoom, long-press or keyboard tricks inside Instagram's editors.
+    if (creatingNow) { cancelPress(); return; }
     if (e.touches.length === 2) {
       cancelPress();
       var mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
@@ -843,6 +943,7 @@
       ensureStyle();
       if (feeder) return;
       fixViewport();
+      creatorMode();
       if (!active) return;
       var heavy = Date.now() - lastHeavy > 1200;
       if (heavy) { lastHeavy = Date.now(); hideAppPrompts(); }
@@ -851,7 +952,7 @@
       routeCheck(false);
       reportChrome(false);
       reelsPage();
-      if (heavy) markTopbar();
+      if (heavy && !creatingNow) markTopbar();
     } catch (e) {}
   }
   function schedule() {
