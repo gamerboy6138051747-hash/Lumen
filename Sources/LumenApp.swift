@@ -51,6 +51,11 @@ final class PageModel: ObservableObject {
     /// True while the Reels tab is showing reels (full screen, no menu bar).
     /// A profile or sound opened from Reels gets the menu bar back.
     @Published var reelsFullScreen = true
+    /// True while Instagram's story or post editor is open: Lumen's bar and
+    /// effects step aside so nothing sits on top of it.
+    @Published var creating = false
+    /// Lumen's story composer.
+    @Published var storyComposer = false
 
     weak var webView: WKWebView?
     var pendingURL: URL?
@@ -61,6 +66,8 @@ final class PageModel: ObservableObject {
     var onOpen: ((URL) -> Void)?
     /// Saves a picture of the home feed for an instant next launch.
     var onSnapshot: (() -> Void)?
+    /// Hands a finished story picture to Instagram's story upload.
+    var onStoryReady: ((UIImage) -> Void)?
 
     private let monitor = NWPathMonitor()
 
@@ -78,8 +85,8 @@ final class PageModel: ObservableObject {
     /// The native tab bar shows on every signed-in page except full-screen
     /// ones (a DM conversation, stories, account screens).
     var barVisible: Bool {
-        guard pageLoaded, loggedIn, !offline else { return false }
-        let hidden = ["/direct/t/", "/stories/", "/accounts/", "/challenge/", "/auth_platform/"]
+        guard pageLoaded, loggedIn, !offline, !creating else { return false }
+        let hidden = ["/direct/t/", "/stories/", "/create/", "/accounts/", "/challenge/", "/auth_platform/"]
         return !hidden.contains { path.hasPrefix($0) }
     }
 
@@ -167,6 +174,10 @@ struct ContentView: View {
             // One live page per tab. The page sits inside the safe area and
             // moves up with the keyboard, keeping the DM composer above it.
             InstagramWebView(page: page, settings: settings)
+                .fullScreenCover(isPresented: $page.storyComposer) {
+                    StoryComposer { image in page.onStoryReady?(image) }
+                        .environmentObject(settings)
+                }
 
             if page.tabLoading && page.pageLoaded && !page.offline {
                 TabLoader()
@@ -186,7 +197,7 @@ struct ContentView: View {
                     .zIndex(1)
             }
 
-            if settings.theme.isOverride {
+            if settings.theme.isOverride && !page.creating && !page.path.hasPrefix("/stories/") {
                 Scanlines().zIndex(1.45)
             }
             GlitchFlash(trigger: page.activeTab).zIndex(1.46)
