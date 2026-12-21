@@ -209,17 +209,21 @@ struct GlitchFlash: View {
 
 // MARK: - Native tab bar
 
-/// "Add to story" on a long-press of the profile tab.
+/// "Add to story" and "New post" on a long-press of the profile tab.
 struct StoryShortcut: ViewModifier {
     let enabled: Bool
-    let action: () -> Void
+    let story: () -> Void
+    let post: () -> Void
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if enabled {
             content.contextMenu {
-                Button(action: action) {
+                Button(action: story) {
                     Label("Add to story", systemImage: "plus.circle")
+                }
+                Button(action: post) {
+                    Label("New post", systemImage: "square.and.pencil")
                 }
             }
         } else {
@@ -268,8 +272,10 @@ struct NativeTabBar: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(tab.label)
-                    // Long-press your profile picture: Lumen's story composer.
-                    .modifier(StoryShortcut(enabled: tab.id == "me") { page.storyComposer = true })
+                    // Long-press your profile picture: Lumen's composer.
+                    .modifier(StoryShortcut(enabled: tab.id == "me",
+                                            story: { page.composer = ComposerRequest(mode: .story) },
+                                            post: { page.composer = ComposerRequest(mode: .post) }))
                 }
             }
             .padding(.horizontal, 6)
