@@ -209,6 +209,25 @@ struct GlitchFlash: View {
 
 // MARK: - Native tab bar
 
+/// "Add to story" on a long-press of the profile tab.
+struct StoryShortcut: ViewModifier {
+    let enabled: Bool
+    let action: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu {
+                Button(action: action) {
+                    Label("Add to story", systemImage: "plus.circle")
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 struct NativeTabBar: View {
     @EnvironmentObject var page: PageModel
     @EnvironmentObject var settings: LumenSettings
@@ -249,6 +268,8 @@ struct NativeTabBar: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(tab.label)
+                    // Long-press your profile picture: Lumen's story composer.
+                    .modifier(StoryShortcut(enabled: tab.id == "me") { page.storyComposer = true })
                 }
             }
             .padding(.horizontal, 6)
