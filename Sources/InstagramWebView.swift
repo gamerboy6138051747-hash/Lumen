@@ -65,8 +65,8 @@ struct InstagramWebView: UIViewRepresentable {
         // Background warm-up of the other tabs, one at a time.
         private var preloadQueue: [String] = []
         private var preloading: String?
-        /// The tab whose story button opened Lumen's composer.
-        private var storyTarget: String?
+        /// The tab whose story or post button opened Lumen's composer.
+        private var composerTarget: String?
         private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
         private let noticeFeedback = UINotificationFeedbackGenerator()
 
@@ -93,13 +93,11 @@ struct InstagramWebView: UIViewRepresentable {
             }
             guard !parts.isEmpty else { return nil }
             let list: String = parts.joined(separator: ",")
-            let body: String = """
-            (function () { try { [\(list)].forEach(function (f) { \
-            var b = atob(f[1]), u = new Uint8Array(b.length); \
-            for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); \
-            var face = new FontFace('LumenRaj', u.buffer, { weight: f[0] }); \
-            document.fonts.add(face); face.load(); }); } catch (e) {} })();
-            """
+            var body = "(function () { try { [" + list + "].forEach(function (f) { "
+            body += "var b = atob(f[1]), u = new Uint8Array(b.length); "
+            body += "for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); "
+            body += "var face = new FontFace('LumenRaj', u.buffer, { weight: f[0] }); "
+            body += "document.fonts.add(face); face.load(); }); } catch (e) {} })();"
             return body
         }
 
@@ -146,8 +144,7 @@ struct InstagramWebView: UIViewRepresentable {
 
             page.onSelectTab = { [weak self] id, path in self?.select(id, path: path) }
             page.onOpen = { [weak self] url in self?.open(url) }
-            page.onSnapshot = { [weak self] in self?.saveLaunchSnapshot() }
-            page.onStoryReady = { [weak self] image in self?.deliverStory(image) }
+            page.onComposerDone = { [weak self] output in self?.deliver(output) }
 
             NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
                                                    name: UIApplication.didReceiveMemoryWarningNotification,
@@ -694,9 +691,29 @@ struct InstagramWebView: UIViewRepresentable {
             case "storyPick":
                 // Instagram's story button was tapped: open Lumen's composer.
                 guard let sender = sender, let id = tabID(of: sender) else { return }
-                storyTarget = id
+                composerTarget = id
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                page.storyComposer = true
+                page.composer = ComposerRequest(mode: .story)
+            case "postPick":
+                // Instagram's new-post button was tapped: the composer makes the post.
+                guard let sender = sender, let id = tabID(of: sender) else { return }
+                composerTarget = id
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                page.composer = ComposerRequest(mode: .post)
+            case "toStory":
+                // A post or reel you found, onto your story.
+                guard let sender = sender, sender === tabs[activeID] else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                makeCard(body, from: sender)
+            case "uploaded":
+                // Instagram finished posting; clear any upload screen it left behind.
+                guard let sender = sender else { return }
+                let kind = body["kind"] as? String ?? "story"
+                noticeFeedback.notificationOccurred(.success)
+                page.showNotice(kind == "post" ? "Posted" : "Added to your story")
+                if (body["stuck"] as? Bool) == true {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { sender.reload() }
+                }
             case "sheet":
                 guard let sender = sender, sender === tabs["reels"] else { return }
                 reelsSheetOpen = body["open"] as? Bool ?? false
@@ -766,29 +783,108 @@ struct InstagramWebView: UIViewRepresentable {
             }
         }
 
-        // MARK: Stories
+        // MARK: Stories and posts
 
-        /// The composer's finished picture goes into Instagram's own story
-        /// upload, in the tab that asked for it (Home, from the menu bar).
-        private func deliverStory(_ image: UIImage) {
-            guard let data = image.jpegData(compressionQuality: 0.9) else { return }
-            let target = storyTarget ?? "home"
-            storyTarget = nil
+        /// The composer's finished pictures go into Instagram's own story or
+        /// post upload, in the tab that asked for them (Home otherwise).
+        private func deliver(_ output: ComposerOutput) {
+            let target = composerTarget ?? "home"
+            composerTarget = nil
+            let files = output.images.compactMap { $0.jpegData(compressionQuality: 0.9)?.base64EncodedString() }
+            guard !files.isEmpty else { return }
             if activeID != target {
                 page.selectTab(target, path: Self.path(for: target, user: page.username))
             }
-            let js = "window.__lumenStoryFile ? window.__lumenStoryFile('\(data.base64EncodedString())') : 'missing'"
+            let js: String
+            if output.mode == .story {
+                js = "window.__lumenStoryFile ? window.__lumenStoryFile('" + files[0] + "') : 'missing'"
+            } else {
+                let list = "['" + files.joined(separator: "','") + "']"
+                js = "window.__lumenPostFiles ? window.__lumenPostFiles(" + list + ") : 'missing'"
+            }
+            let story = output.mode == .story
             let send: () -> Void = { [weak self] in
                 guard let self = self, let web = self.tabs[target] else { return }
                 web.evaluateJavaScript(js) { result, _ in
                     let state = result as? String ?? "missing"
                     if state == "waiting" || state == "missing" {
-                        self.page.showNotice("Tap Instagram\u{2019}s story button: your picture goes straight in")
+                        self.page.showNotice(story ? "Tap Instagram\u{2019}s story button: your picture goes straight in"
+                                                   : "Tap Instagram\u{2019}s new post button: your pictures go straight in")
                     }
                 }
             }
             let wait = loaded.contains(target) ? 0.4 : 3.0
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { send() }
+        }
+
+        /// Builds a story card from a post or reel: its picture, the poster's
+        /// name and photo, and the first line of the caption.
+        private func makeCard(_ body: [String: Any], from web: WKWebView) {
+            let handle = body["handle"] as? String ?? ""
+            let caption = (body["caption"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let isReel = (body["isVideo"] as? Bool) == true || ((body["url"] as? String) ?? "").contains("/reel")
+            let imageURL = (body["image"] as? String).flatMap { URL(string: $0) }
+                ?? (body["poster"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
+            let avatarURL = (body["avatar"] as? String).flatMap { URL(string: $0) }
+            let pageURL = (body["url"] as? String).flatMap { URL(string: $0) }
+            var rect: CGRect?
+            if let r = body["rect"] as? [String: Any], let x = r["x"] as? Double, let y = r["y"] as? Double,
+               let w = r["w"] as? Double, let h = r["h"] as? Double, w > 20, h > 20 {
+                rect = CGRect(x: x, y: y, width: w, height: h)
+            }
+            page.toast("Making your story\u{2026}")
+            ensureUserAgent(web) {
+                Task { @MainActor in
+                    var image: UIImage?
+                    if let url = imageURL, let data = await LumenNet.data(url) { image = UIImage(data: data) }
+                    if image == nil, let rect = rect { image = await self.snapshot(web, rect: rect) }
+                    if image == nil, let link = pageURL { image = await Self.previewImage(link) }
+                    guard let picture = image else {
+                        self.page.showNotice("Couldn\u{2019}t get that picture")
+                        return
+                    }
+                    var avatar: UIImage?
+                    if let url = avatarURL, let data = await LumenNet.data(url) { avatar = UIImage(data: data) }
+                    let card = PostCard(image: picture, avatar: avatar, handle: handle, caption: caption, isReel: isReel)
+                    self.composerTarget = "home"
+                    self.page.composer = ComposerRequest(mode: .story, card: card)
+                }
+            }
+        }
+
+        /// What's on screen inside the rect (a reel's current frame). Nil if blank.
+        @MainActor
+        private func snapshot(_ web: WKWebView, rect: CGRect) async -> UIImage? {
+            let config = WKSnapshotConfiguration()
+            config.rect = rect
+            config.afterScreenUpdates = true
+            let image: UIImage? = await withCheckedContinuation { done in
+                web.takeSnapshot(with: config) { image, _ in done.resume(returning: image) }
+            }
+            guard let shot = image, !Self.isBlank(shot) else { return nil }
+            return shot
+        }
+
+        private static func isBlank(_ image: UIImage) -> Bool {
+            guard let cg = image.cgImage else { return true }
+            var pixel = [UInt8](repeating: 0, count: 4)
+            guard let ctx = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return true }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return Int(pixel[0]) + Int(pixel[1]) + Int(pixel[2]) < 12
+        }
+
+        /// A public post's preview picture (its og:image), fetched without your account.
+        private static func previewImage(_ link: URL) async -> UIImage? {
+            guard let data = await LumenNet.data(link), let html = String(data: data, encoding: .utf8),
+                  let range = html.range(of: "property=\"og:image\" content=\"") else { return nil }
+            let rest = html[range.upperBound...]
+            guard let end = rest.firstIndex(of: "\"") else { return nil }
+            let raw = String(rest[..<end]).replacingOccurrences(of: "&amp;", with: "&")
+            guard let url = URL(string: raw), let image = await LumenNet.data(url) else { return nil }
+            return UIImage(data: image)
         }
 
         // MARK: Share and save
