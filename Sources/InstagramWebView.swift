@@ -79,20 +79,29 @@ struct InstagramWebView: UIViewRepresentable {
 
         /// Override's Rajdhani for Instagram's own text. The page gets the font
         /// as data (nothing is downloaded), so Instagram's page rules allow it.
-        private static let fontScript: String? = {
+        private static let fontScript: String? = makeFontScript()
+
+        private static func makeFontScript() -> String? {
+            let fonts: [(String, String)] = [("Rajdhani-Medium", "500"), ("Rajdhani-SemiBold", "600"),
+                                             ("Rajdhani-Bold", "700")]
             var parts: [String] = []
-            for (file, weight) in [("Rajdhani-Medium", "500"), ("Rajdhani-SemiBold", "600"), ("Rajdhani-Bold", "700")] {
-                guard let url = Bundle.main.url(forResource: file, withExtension: "ttf"),
+            for font in fonts {
+                guard let url = Bundle.main.url(forResource: font.0, withExtension: "ttf"),
                       let data = try? Data(contentsOf: url) else { continue }
-                parts.append("['\(weight)','\(data.base64EncodedString())']")
+                let encoded: String = data.base64EncodedString()
+                parts.append("['" + font.1 + "','" + encoded + "']")
             }
             guard !parts.isEmpty else { return nil }
-            return "(function () { try { [" + parts.joined(separator: ",") + "].forEach(function (f) {" +
-                " var b = atob(f[1]), u = new Uint8Array(b.length);" +
-                " for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);" +
-                " var face = new FontFace('LumenRaj', u.buffer, { weight: f[0] });" +
-                " document.fonts.add(face); face.load(); }); } catch (e) {} })();"
-        }()
+            let list: String = parts.joined(separator: ",")
+            let body: String = """
+            (function () { try { [\(list)].forEach(function (f) { \
+            var b = atob(f[1]), u = new Uint8Array(b.length); \
+            for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); \
+            var face = new FontFace('LumenRaj', u.buffer, { weight: f[0] }); \
+            document.fonts.add(face); face.load(); }); } catch (e) {} })();
+            """
+            return body
+        }
 
         // Hosts that stay inside Lumen; any other link opens in Safari.
         private static let insideHosts = ["instagram.com", "cdninstagram.com", "facebook.com",
