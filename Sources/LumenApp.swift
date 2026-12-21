@@ -10,6 +10,9 @@ struct LumenApp: App {
 
     init() {
         NotificationPoller.shared.bootstrap()
+        // Old launch pictures are no longer shown; remove any left behind.
+        try? FileManager.default.removeItem(at: LaunchSnapshot.url)
+        DispatchQueue.global(qos: .utility).async { FontBook.register() }
     }
 
     var body: some Scene {
@@ -54,8 +57,8 @@ final class PageModel: ObservableObject {
     /// True while Instagram's story or post editor is open: Lumen's bar and
     /// effects step aside so nothing sits on top of it.
     @Published var creating = false
-    /// Lumen's story composer.
-    @Published var storyComposer = false
+    /// Lumen's composer (stories and posts), when open.
+    @Published var composer: ComposerRequest?
 
     weak var webView: WKWebView?
     var pendingURL: URL?
@@ -64,10 +67,8 @@ final class PageModel: ObservableObject {
     // Wired up by the web layer.
     var onSelectTab: ((String, String) -> Void)?
     var onOpen: ((URL) -> Void)?
-    /// Saves a picture of the home feed for an instant next launch.
-    var onSnapshot: (() -> Void)?
-    /// Hands a finished story picture to Instagram's story upload.
-    var onStoryReady: ((UIImage) -> Void)?
+    /// Hands the composer's finished pictures to Instagram's upload.
+    var onComposerDone: ((ComposerOutput) -> Void)?
 
     private let monitor = NWPathMonitor()
 
@@ -164,8 +165,6 @@ struct ContentView: View {
     @EnvironmentObject var page: PageModel
     @EnvironmentObject var settings: LumenSettings
     @Environment(\.scenePhase) private var scenePhase
-    /// Last picture of your feed, shown the moment Lumen opens.
-    @State private var launchImage = LaunchSnapshot.load()
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -174,8 +173,8 @@ struct ContentView: View {
             // One live page per tab. The page sits inside the safe area and
             // moves up with the keyboard, keeping the DM composer above it.
             InstagramWebView(page: page, settings: settings)
-                .fullScreenCover(isPresented: $page.storyComposer) {
-                    StoryComposer { image in page.onStoryReady?(image) }
+                .fullScreenCover(item: $page.composer) { request in
+                    ComposerView(request: request) { output in page.onComposerDone?(output) }
                         .environmentObject(settings)
                 }
 
@@ -215,16 +214,12 @@ struct ContentView: View {
                     .zIndex(2)
             }
 
+            // Always the loading animation at launch, never an old picture of
+            // a page (which could show a screen that has since moved on).
             if !page.pageLoaded {
-                if let image = launchImage {
-                    LaunchSnapshotView(image: image)
-                        .transition(.opacity)
-                        .zIndex(3)
-                } else {
-                    SplashView()
-                        .transition(.opacity)
-                        .zIndex(3)
-                }
+                SplashView()
+                    .transition(.opacity)
+                    .zIndex(3)
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: page.barVisible)
@@ -252,9 +247,6 @@ struct ContentView: View {
         }
         .onChange(of: scenePhase) { phase in
             switch phase {
-            case .inactive:
-                // Remember what your feed looks like for an instant next launch.
-                page.onSnapshot?()
             case .background:
                 NotificationPoller.shared.scheduleNextRefresh()
             default:
