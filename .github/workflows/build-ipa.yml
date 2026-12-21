@@ -29,6 +29,32 @@ jobs:
               || cp "/tmp/Rajdhani-$w.ttf" "Resources/Rajdhani-$w.ttf"
           done
           curl -sSfL -o Resources/Rajdhani-OFL.txt "https://raw.githubusercontent.com/google/fonts/main/ofl/rajdhani/OFL.txt"
+
+      - name: Story fonts (SIL Open Font License / Apache 2.0)
+        run: |
+          G="https://raw.githubusercontent.com/google/fonts/main"
+          get() {
+            curl -sSfL -o "/tmp/$2.ttf" "$G/$1" || return 0
+            python3 -m fontTools.subset "/tmp/$2.ttf" \
+              --unicodes="U+0020-007E,U+00A0-024F,U+2010-2027,U+2030-205E,U+20AC,U+2122,U+2190-2193,U+2212" \
+              --layout-features='*' --output-file="Resources/$2.ttf" || cp "/tmp/$2.ttf" "Resources/$2.ttf"
+            curl -sSfL -o "Resources/$2-LICENSE.txt" "$G/$(dirname "$1")/$3" || true
+          }
+          get "ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf" PlayfairDisplay-VF OFL.txt
+          get "ofl/instrumentserif/InstrumentSerif-Regular.ttf" InstrumentSerif-Regular OFL.txt
+          get "ofl/instrumentserif/InstrumentSerif-Italic.ttf" InstrumentSerif-Italic OFL.txt
+          get "ofl/dmserifdisplay/DMSerifDisplay-Regular.ttf" DMSerifDisplay-Regular OFL.txt
+          get "ofl/anton/Anton-Regular.ttf" Anton-Regular OFL.txt
+          get "ofl/bebasneue/BebasNeue-Regular.ttf" BebasNeue-Regular OFL.txt
+          get "ofl/archivoblack/ArchivoBlack-Regular.ttf" ArchivoBlack-Regular OFL.txt
+          get "ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" SpaceGrotesk-VF OFL.txt
+          get "ofl/syne/Syne%5Bwght%5D.ttf" Syne-VF OFL.txt
+          get "ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf" JetBrainsMono-VF OFL.txt
+          get "ofl/caveat/Caveat%5Bwght%5D.ttf" Caveat-VF OFL.txt
+          get "ofl/pacifico/Pacifico-Regular.ttf" Pacifico-Regular OFL.txt
+          get "apache/permanentmarker/PermanentMarker-Regular.ttf" PermanentMarker-Regular LICENSE.txt
+          get "apache/specialelite/SpecialElite-Regular.ttf" SpecialElite-Regular LICENSE.txt
+          ls -la Resources/*.ttf
           ls -la Resources
 
       - name: Use the newest Xcode on this Mac
