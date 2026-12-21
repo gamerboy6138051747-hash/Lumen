@@ -65,6 +65,8 @@ struct InstagramWebView: UIViewRepresentable {
         // Background warm-up of the other tabs, one at a time.
         private var preloadQueue: [String] = []
         private var preloading: String?
+        /// The tab whose story button opened Lumen's composer.
+        private var storyTarget: String?
         private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
         private let noticeFeedback = UINotificationFeedbackGenerator()
 
@@ -95,6 +97,12 @@ struct InstagramWebView: UIViewRepresentable {
         // Hosts that stay inside Lumen; any other link opens in Safari.
         private static let insideHosts = ["instagram.com", "cdninstagram.com", "facebook.com",
                                           "fbcdn.net", "fbsbx.com"]
+
+        /// Chats and reels scroll inside the page, and a pull in Instagram's
+        /// story or post editor must never reload it: no pull-to-refresh there.
+        private static func pullsToRefresh(_ path: String) -> Bool {
+            !["/direct", "/reel", "/create", "/stories"].contains { path.hasPrefix($0) }
+        }
 
         private static func path(for id: String, user: String?) -> String {
             switch id {
@@ -130,6 +138,7 @@ struct InstagramWebView: UIViewRepresentable {
             page.onSelectTab = { [weak self] id, path in self?.select(id, path: path) }
             page.onOpen = { [weak self] url in self?.open(url) }
             page.onSnapshot = { [weak self] in self?.saveLaunchSnapshot() }
+            page.onStoryReady = { [weak self] image in self?.deliverStory(image) }
 
             NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
                                                    name: UIApplication.didReceiveMemoryWarningNotification,
@@ -197,8 +206,7 @@ struct InstagramWebView: UIViewRepresentable {
                 guard let self = self else { return }
                 let path = view.url?.path ?? ""
                 // Chats and reels scroll inside the page: no pull-to-refresh there.
-                let inside = path.hasPrefix("/direct") || path.hasPrefix("/reel")
-                view.scrollView.refreshControl = inside ? nil : self.refreshes[id]
+                view.scrollView.refreshControl = Self.pullsToRefresh(path) ? self.refreshes[id] : nil
                 if id == "reels" { self.layoutReels() }
             })
             webView.isHidden = true
@@ -242,6 +250,7 @@ struct InstagramWebView: UIViewRepresentable {
                 page.path = fallbackPath
             }
             page.barHidden = false
+            page.creating = false
             if id == "reels" { layoutReels() }
             if page.tabLoading {
                 // Never leave a tab stuck behind the loading screen.
@@ -666,6 +675,19 @@ struct InstagramWebView: UIViewRepresentable {
                 guard let sender = sender, sender === tabs[activeID] else { return }
                 let down = body["down"] as? Bool ?? false
                 if page.barHidden != down { page.barHidden = down }
+            case "creating":
+                // Instagram's story or post editor opened or closed in this tab.
+                guard let sender = sender, sender === tabs[activeID] else { return }
+                let on = body["on"] as? Bool ?? false
+                if page.creating != on { page.creating = on }
+                let path = sender.url?.path ?? ""
+                sender.scrollView.refreshControl = (on || !Self.pullsToRefresh(path)) ? nil : refreshes[activeID]
+            case "storyPick":
+                // Instagram's story button was tapped: open Lumen's composer.
+                guard let sender = sender, let id = tabID(of: sender) else { return }
+                storyTarget = id
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                page.storyComposer = true
             case "sheet":
                 guard let sender = sender, sender === tabs["reels"] else { return }
                 reelsSheetOpen = body["open"] as? Bool ?? false
@@ -733,6 +755,31 @@ struct InstagramWebView: UIViewRepresentable {
                     }
                 }
             }
+        }
+
+        // MARK: Stories
+
+        /// The composer's finished picture goes into Instagram's own story
+        /// upload, in the tab that asked for it (Home, from the menu bar).
+        private func deliverStory(_ image: UIImage) {
+            guard let data = image.jpegData(compressionQuality: 0.9) else { return }
+            let target = storyTarget ?? "home"
+            storyTarget = nil
+            if activeID != target {
+                page.selectTab(target, path: Self.path(for: target, user: page.username))
+            }
+            let js = "window.__lumenStoryFile ? window.__lumenStoryFile('\(data.base64EncodedString())') : 'missing'"
+            let send: () -> Void = { [weak self] in
+                guard let self = self, let web = self.tabs[target] else { return }
+                web.evaluateJavaScript(js) { result, _ in
+                    let state = result as? String ?? "missing"
+                    if state == "waiting" || state == "missing" {
+                        self.page.showNotice("Tap Instagram\u{2019}s story button: your picture goes straight in")
+                    }
+                }
+            }
+            let wait = loaded.contains(target) ? 0.4 : 3.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { send() }
         }
 
         // MARK: Share and save
