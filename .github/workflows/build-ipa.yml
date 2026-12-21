@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-26]
+        # The Intel Mac is a fallback for when Apple-chip Macs are scarce.
+        os: [macos-latest, macos-26, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +30,12 @@ jobs:
           done
           curl -sSfL -o Resources/Rajdhani-OFL.txt "https://raw.githubusercontent.com/google/fonts/main/ofl/rajdhani/OFL.txt"
           ls -la Resources
+
+      - name: Use the newest Xcode on this Mac
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version
 
       - name: Install XcodeGen
         run: brew install xcodegen
