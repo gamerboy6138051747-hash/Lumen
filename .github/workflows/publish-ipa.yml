@@ -1,0 +1,46 @@
+name: Publish IPA
+
+# Copies a finished build's IPA onto the "ipa" branch so it can be fetched
+# without signing in to download an Actions artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Build run id
+        required: true
+      file:
+        description: File name
+        required: true
+        default: Lumen.ipa
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: art
+
+      - name: Push to the ipa branch
+        env:
+          FILE: ${{ inputs.file }}
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          IPA=$(find art -name '*.ipa' | head -n 1)
+          test -n "$IPA"
+          mkdir out
+          cp "$IPA" "out/$FILE"
+          cd out
+          git init -q -b ipa
+          git config user.name "lumen-bot"
+          git config user.email "lumen-bot@users.noreply.github.com"
+          git add .
+          git commit -qm "$FILE"
+          git push -f "https://x-access-token:$TOKEN@github.com/$REPO.git" ipa
