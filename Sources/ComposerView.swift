@@ -359,7 +359,8 @@ struct ComposerView: View {
             let output = await produce()
             var items: [PhotoSaver.Item] = output.images.map { .image($0) }
             if let file = output.video { items = [.video(file)] }
-            let problem = items.isEmpty ? "Couldn\u{2019}t make the video" : await PhotoSaver.save(items)
+            var problem: String? = "Couldn\u{2019}t make the video"
+            if !items.isEmpty { problem = await PhotoSaver.save(items) }
             if let file = output.video { try? FileManager.default.removeItem(at: file) }
             saving = false
             say(problem ?? "Saved to Photos")
