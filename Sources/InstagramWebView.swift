@@ -48,7 +48,7 @@ struct InstagramWebView: UIViewRepresentable {
         private let config = WKWebViewConfiguration()
         private var tabs: [String: WKWebView] = [:]
         private var refreshes: [String: UIRefreshControl] = [:]
-        private var observations: [NSKeyValueObservation] = []
+        private var observations: [String: NSKeyValueObservation] = [:]
         private var loaded = Set<String>()
         private var activeID = "home"
         private var ruleList: WKContentRuleList?
@@ -56,6 +56,11 @@ struct InstagramWebView: UIViewRepresentable {
         // Tab swipe
         private var panStart: CGPoint = .zero
         private var panAllowed = false
+        private var panID = 0
+        /// The page hasn't answered yet whether this swipe is Lumen's.
+        private var panAsking = false
+        /// A quick flick that ended before the answer came: true = to the left tab.
+        private var lateSwipe: Bool?
         /// nil until the drag shows its direction: true = sideways, false = scrolling.
         private var panSideways: Bool?
         /// Whether Instagram's comment or share sheet is open on Reels.
@@ -67,6 +72,9 @@ struct InstagramWebView: UIViewRepresentable {
         private var preloading: String?
         /// The tab whose story or post button opened Lumen's composer.
         private var composerTarget: String?
+        private var makingCard = false
+        /// Set once Instagram's website has turned down a video story.
+        private let noWebVideoKey = "lumen.noWebStoryVideo"
         private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
         private let noticeFeedback = UINotificationFeedbackGenerator()
 
@@ -190,6 +198,7 @@ struct InstagramWebView: UIViewRepresentable {
                 // home indicator. The menu bar hides here; swipe sideways to leave.
                 let top = container?.window?.safeAreaInsets.top ?? 0
                 reelsTop = top
+                reelsSheetOpen = false
                 webView.frame = CGRect(x: 0, y: -top, width: bounds.width,
                                        height: bounds.height + top)
                 webView.allowsBackForwardNavigationGestures = false
@@ -208,13 +217,13 @@ struct InstagramWebView: UIViewRepresentable {
             refresh.addTarget(self, action: #selector(pullToRefresh(_:)), for: .valueChanged)
             webView.scrollView.refreshControl = refresh
             refreshes[id] = refresh
-            observations.append(webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+            observations[id] = webView.observe(\.url, options: [.new]) { [weak self] view, _ in
                 guard let self = self else { return }
                 let path = view.url?.path ?? ""
                 // Chats and reels scroll inside the page: no pull-to-refresh there.
                 view.scrollView.refreshControl = Self.pullsToRefresh(path) ? self.refreshes[id] : nil
                 if id == "reels" { self.layoutReels() }
-            })
+            }
             webView.isHidden = true
             container?.addSubview(webView)
             tabs[id] = webView
@@ -342,13 +351,24 @@ struct InstagramWebView: UIViewRepresentable {
                 panStart = pan.location(in: web)
                 panSideways = nil
                 panAllowed = false
+                panAsking = false
+                lateSwipe = nil
+                panID += 1
                 if fullReels {
                     // Decided right here, without asking the busy reels page.
                     panAllowed = !reelsSheetOpen
                 } else if panStart.x >= 22 && panStart.x <= web.bounds.width - 22 {
                     let js = "window.__lumenCanSwipe ? window.__lumenCanSwipe(\(Int(panStart.x)), \(Int(panStart.y))) : true"
+                    let id = panID
+                    panAsking = true
                     web.evaluateJavaScript(js) { [weak self] ok, _ in
-                        self?.panAllowed = (ok as? Bool) != false
+                        guard let self = self, self.panID == id else { return }
+                        self.panAsking = false
+                        self.panAllowed = (ok as? Bool) != false
+                        if self.panAllowed, let toLeft = self.lateSwipe {
+                            self.lateSwipe = nil
+                            self.swipeTab(toLeft: toLeft)
+                        }
                     }
                 }
             case .changed:
@@ -365,6 +385,7 @@ struct InstagramWebView: UIViewRepresentable {
                 let toLeft = move.x > 0
                 let far = abs(move.x) > 60 || (abs(move.x) > 30 && abs(speed.x) > 450)
                 if panSideways == true, panAllowed, far, swipeTab(toLeft: toLeft) { return }
+                if panSideways == true, panAsking, far { lateSwipe = toLeft }
                 settleBack(web)
                 if fullReels, reelsSheetOpen, toLeft, far, panStart.x < 44 {
                     // A way out of a share or comment sheet: swipe in from the left edge.
@@ -458,12 +479,7 @@ struct InstagramWebView: UIViewRepresentable {
         }
 
         @objc private func memoryWarning() {
-            for (id, webView) in tabs where id != activeID && id != "home" {
-                webView.removeFromSuperview()
-                tabs[id] = nil
-                refreshes[id] = nil
-                loaded.remove(id)
-            }
+            for id in Array(tabs.keys) where id != activeID && id != "home" { drop(id) }
         }
 
         @objc func pullToRefresh(_ sender: UIRefreshControl) {
@@ -472,16 +488,39 @@ struct InstagramWebView: UIViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { sender.endRefreshing() }
         }
 
-        /// A picture of the home feed, shown instantly next time Lumen opens
-        /// while the live page loads.
-        func saveLaunchSnapshot() {
-            guard activeID == "home", let home = tabs["home"], loaded.contains("home"), page.loggedIn else { return }
-            let shot = WKSnapshotConfiguration()
-            shot.afterScreenUpdates = false
-            home.takeSnapshot(with: shot) { image, _ in
-                guard let image = image else { return }
-                DispatchQueue.global(qos: .utility).async { LaunchSnapshot.save(image) }
+        /// Lets go of a tab; it loads fresh the next time you open it.
+        private func drop(_ id: String) {
+            observations[id]?.invalidate()
+            observations[id] = nil
+            tabs[id]?.removeFromSuperview()
+            tabs[id] = nil
+            refreshes[id] = nil
+            loaded.remove(id)
+            if id == "reels" { reelsSheetOpen = false }
+            preloadDone(id)
+        }
+
+        /// iOS ends a page's process when it needs the memory (often while
+        /// Lumen is in the background), which used to leave a black screen.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard let id = tabID(of: webView) else { return }
+            guard id == activeID else { drop(id); return }
+            loaded.remove(id)
+            page.creating = false
+            page.barHidden = false
+            page.tabLoading = true
+            if webView.url != nil {
+                webView.reload()
+            } else {
+                webView.load(URLRequest(url: URL(string: Self.base + Self.path(for: id, user: page.username))!))
             }
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            // A fresh Reels page has no sheet open, whatever the old one had.
+            guard webView === tabs["reels"], reelsSheetOpen else { return }
+            reelsSheetOpen = false
+            layoutReels()
         }
 
         // MARK: Scripts, settings and blocking
@@ -591,7 +630,8 @@ struct InstagramWebView: UIViewRepresentable {
             let ns = error as NSError
             let offlineCodes = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
                                 NSURLErrorDataNotAllowed, NSURLErrorCannotFindHost, NSURLErrorTimedOut]
-            if id == activeID, ns.domain == NSURLErrorDomain, offlineCodes.contains(ns.code) {
+            let failed = ns.domain == NSURLErrorDomain && ns.code != NSURLErrorCancelled
+            if id == activeID, failed, offlineCodes.contains(ns.code) || !loaded.contains(id) {
                 page.offline = true
                 page.pageLoaded = true
                 page.tabLoading = false
@@ -696,10 +736,22 @@ struct InstagramWebView: UIViewRepresentable {
                 page.composer = ComposerRequest(mode: .story)
             case "postPick":
                 // Instagram's new-post button was tapped: the composer makes the post.
+                // Videos go through Instagram's own uploader.
                 guard let sender = sender, let id = tabID(of: sender) else { return }
-                composerTarget = id
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                page.composer = ComposerRequest(mode: .post)
+                choose([("Photos, in Lumen\u{2019}s editor", { [weak self] in
+                    self?.composerTarget = id
+                    self?.page.composer = ComposerRequest(mode: .post)
+                }), ("Video or original photo", { [weak sender] in
+                    sender?.evaluateJavaScript("window.__lumenNativePick && window.__lumenNativePick('post')")
+                })])
+            case "needTap":
+                let story = (body["kind"] as? String) == "story"
+                page.showNotice(story ? "Tap Instagram\u{2019}s story button and it goes straight in"
+                                      : "Tap Instagram\u{2019}s new post button and it goes straight in")
+            case "videoRefused":
+                UserDefaults.standard.set(true, forKey: noWebVideoKey)
+                page.showNotice("Saved to Photos. Instagram\u{2019}s website only takes pictures for stories")
             case "toStory":
                 // A post or reel you found, onto your story.
                 guard let sender = sender, sender === tabs[activeID] else { return }
@@ -712,7 +764,12 @@ struct InstagramWebView: UIViewRepresentable {
                 noticeFeedback.notificationOccurred(.success)
                 page.showNotice(kind == "post" ? "Posted" : "Added to your story")
                 if (body["stuck"] as? Bool) == true {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { sender.reload() }
+                    // Back to the feed, not a reload: the upload screen has its
+                    // own address and would just come up stuck again.
+                    page.creating = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        sender.load(URLRequest(url: URL(string: Self.base + "/")!))
+                    }
                 }
             case "sheet":
                 guard let sender = sender, sender === tabs["reels"] else { return }
@@ -727,9 +784,22 @@ struct InstagramWebView: UIViewRepresentable {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 presentShare(url)
             case "save":
-                guard let link = body["url"] as? String, let url = URL(string: link) else { return }
+                let list = (body["items"] as? [[String: Any]] ?? []).compactMap { item -> Media? in
+                    guard let link = item["url"] as? String, let url = URL(string: link) else { return nil }
+                    return Media(url: url, isVideo: (item["kind"] as? String) == "video")
+                }
+                guard !list.isEmpty else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                save(url, isVideo: (body["kind"] as? String) == "video", via: sender)
+                let index = min(max(0, (body["index"] as? NSNumber)?.intValue ?? 0), list.count - 1)
+                if list.count == 1 {
+                    save(list, via: sender)
+                } else {
+                    choose([(list[index].isVideo ? "Save this video" : "Save this photo", { [weak self] in
+                        self?.save([list[index]], via: sender)
+                    }), ("Save all \(list.count)", { [weak self] in
+                        self?.save(list, via: sender)
+                    })])
+                }
             default:
                 break
             }
@@ -739,8 +809,11 @@ struct InstagramWebView: UIViewRepresentable {
             guard let sender = sender else { return }
             if (body["loggedIn"] as? Bool) == true, !page.loggedIn { page.loggedIn = true }
             if let user = body["username"] as? String, !user.isEmpty, page.username != user {
+                let switched = page.username != nil
                 page.username = user
                 UserDefaults.standard.set(user, forKey: "lumen.username")
+                // Another account: the profile tab must not show the old one.
+                if switched, activeID != "me", tabs["me"] != nil { drop("me") }
             }
             if let link = body["avatar"] as? String, let url = URL(string: link), page.avatarURL != url {
                 page.avatarURL = url
@@ -790,11 +863,12 @@ struct InstagramWebView: UIViewRepresentable {
         private func deliver(_ output: ComposerOutput) {
             let target = composerTarget ?? "home"
             composerTarget = nil
-            let files = output.images.compactMap { $0.jpegData(compressionQuality: 0.9)?.base64EncodedString() }
-            guard !files.isEmpty else { return }
-            if activeID != target {
-                page.selectTab(target, path: Self.path(for: target, user: page.username))
+            if let file = output.video {
+                deliverVideo(file, to: target)
+                return
             }
+            let files = output.images.compactMap { $0.jpegData(compressionQuality: 0.92)?.base64EncodedString() }
+            guard !files.isEmpty else { return }
             let js: String
             if output.mode == .story {
                 js = "window.__lumenStoryFile ? window.__lumenStoryFile('" + files[0] + "') : 'missing'"
@@ -802,19 +876,55 @@ struct InstagramWebView: UIViewRepresentable {
                 let list = "['" + files.joined(separator: "','") + "']"
                 js = "window.__lumenPostFiles ? window.__lumenPostFiles(" + list + ") : 'missing'"
             }
-            let story = output.mode == .story
-            let send: () -> Void = { [weak self] in
-                guard let self = self, let web = self.tabs[target] else { return }
-                web.evaluateJavaScript(js) { result, _ in
-                    let state = result as? String ?? "missing"
-                    if state == "waiting" || state == "missing" {
-                        self.page.showNotice(story ? "Tap Instagram\u{2019}s story button: your picture goes straight in"
-                                                   : "Tap Instagram\u{2019}s new post button: your pictures go straight in")
-                    }
+            Task { @MainActor in
+                guard let web = await self.ready(target) else { return }
+                let state = (try? await web.evaluateJavaScript(js)) as? String ?? "missing"
+                if state == "missing" { self.page.showNotice("Instagram isn\u{2019}t ready yet. Try again in a moment") }
+            }
+        }
+
+        /// Brings the tab up and waits (up to 12 seconds) until it has loaded.
+        @MainActor
+        private func ready(_ target: String) async -> WKWebView? {
+            if activeID != target {
+                page.selectTab(target, path: Self.path(for: target, user: page.username))
+            }
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            for _ in 0..<40 where !loaded.contains(target) {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            return tabs[target]
+        }
+
+        /// A story video always lands in Photos. It's also offered to
+        /// Instagram's website, until the website has said it takes pictures only.
+        private func deliverVideo(_ file: URL, to target: String) {
+            Task { @MainActor in
+                defer { try? FileManager.default.removeItem(at: file) }
+                let problem = await PhotoSaver.save([.video(file)])
+                self.noticeFeedback.notificationOccurred(problem == nil ? .success : .error)
+                if UserDefaults.standard.bool(forKey: self.noWebVideoKey) {
+                    self.page.showNotice(problem ?? "Story video saved to Photos, ready to post")
+                    return
+                }
+                guard let data = try? Data(contentsOf: file), data.count < 80_000_000 else {
+                    self.page.showNotice(problem ?? "Story video saved to Photos, ready to post")
+                    return
+                }
+                self.page.showNotice(problem ?? "Saved to Photos. Trying Instagram\u{2019}s story upload\u{2026}")
+                guard let web = await self.ready(target) else { return }
+                let step = 1_500_000
+                var at = 0
+                while at < data.count {
+                    let end = min(at + step, data.count)
+                    let piece = data.subdata(in: at..<end).base64EncodedString()
+                    let js = "window.__lumenStoryVideo ? window.__lumenStoryVideo('" + piece + "', " +
+                        (at == 0 ? "true" : "false") + ", " + (end == data.count ? "true" : "false") + ") : 'missing'"
+                    let state = (try? await web.evaluateJavaScript(js)) as? String ?? "missing"
+                    if state == "missing" { return }
+                    at = end
                 }
             }
-            let wait = loaded.contains(target) ? 0.4 : 3.0
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { send() }
         }
 
         /// Builds a story card from a post or reel: its picture, the poster's
@@ -832,9 +942,13 @@ struct InstagramWebView: UIViewRepresentable {
                let w = r["w"] as? Double, let h = r["h"] as? Double, w > 20, h > 20 {
                 rect = CGRect(x: x, y: y, width: w, height: h)
             }
+            let video = (body["video"] as? String).flatMap { URL(string: $0) }
+            guard !makingCard else { return }
+            makingCard = true
             page.toast("Making your story\u{2026}")
             ensureUserAgent(web) {
                 Task { @MainActor in
+                    defer { self.makingCard = false }
                     var image: UIImage?
                     if let url = imageURL, let data = await LumenNet.data(url) { image = UIImage(data: data) }
                     if image == nil, let rect = rect { image = await self.snapshot(web, rect: rect) }
@@ -845,7 +959,7 @@ struct InstagramWebView: UIViewRepresentable {
                     }
                     var avatar: UIImage?
                     if let url = avatarURL, let data = await LumenNet.data(url) { avatar = UIImage(data: data) }
-                    let card = PostCard(image: picture, avatar: avatar, handle: handle, caption: caption, isReel: isReel)
+                    let card = PostCard(image: picture, avatar: avatar, handle: handle, caption: caption, isReel: isReel, video: video)
                     self.composerTarget = "home"
                     self.page.composer = ComposerRequest(mode: .story, card: card)
                 }
@@ -889,69 +1003,58 @@ struct InstagramWebView: UIViewRepresentable {
 
         // MARK: Share and save
 
-        private func presentShare(_ url: URL) {
+        private func present(_ sheet: UIViewController) {
             guard var top = container?.window?.rootViewController else { return }
             while let next = top.presentedViewController { top = next }
-            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
             sheet.popoverPresentationController?.sourceView = container
             top.present(sheet, animated: true)
         }
 
-        private func finish(_ ok: Bool, _ message: String) {
-            DispatchQueue.main.async {
-                self.noticeFeedback.notificationOccurred(ok ? .success : .error)
-                self.page.toast(message)
-            }
+        private func presentShare(_ url: URL) {
+            present(UIActivityViewController(activityItems: [url], applicationActivities: nil))
         }
 
-        private func save(_ url: URL, isVideo: Bool, via web: WKWebView?) {
-            page.toast("Saving\u{2026}")
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-                guard status == .authorized || status == .limited else {
-                    self.finish(false, "Allow Photos access for Lumen in Settings")
-                    return
-                }
-                DispatchQueue.main.async {
-                    self.ensureUserAgent(web) {
-                        LumenNet.download(url) { tmp in
-                            guard let tmp = tmp else {
-                                self.finish(false, "Download failed")
-                                return
-                            }
-                            self.store(tmp, isVideo: isVideo)
+        private func choose(_ options: [(String, () -> Void)]) {
+            let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+            for option in options {
+                sheet.addAction(UIAlertAction(title: option.0, style: .default) { _ in option.1() })
+            }
+            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            present(sheet)
+        }
+
+        struct Media {
+            let url: URL
+            let isVideo: Bool
+        }
+
+        /// Saves posts and reels to Photos, full size.
+        private func save(_ list: [Media], via web: WKWebView?) {
+            page.showNotice(list.count > 1 ? "Saving \(list.count)\u{2026}" : "Saving\u{2026}")
+            ensureUserAgent(web) {
+                Task { @MainActor in
+                    var items: [PhotoSaver.Item] = []
+                    var files: [URL] = []
+                    for media in list {
+                        if media.isVideo {
+                            guard let file = await LumenNet.file(media.url, ext: "mp4") else { continue }
+                            files.append(file)
+                            items.append(.video(file))
+                        } else if let data = await LumenNet.data(media.url), let image = UIImage(data: data) {
+                            items.append(.image(image))
                         }
                     }
-                }
-            }
-        }
-
-        /// Runs inside the download's completion, while the file still exists.
-        private func store(_ tmp: URL, isVideo: Bool) {
-            if isVideo {
-                let file = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString)
-                    .appendingPathExtension("mp4")
-                do {
-                    try FileManager.default.moveItem(at: tmp, to: file)
-                } catch {
-                    finish(false, "Download failed")
-                    return
-                }
-                PHPhotoLibrary.shared().performChanges({
-                    PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: file, options: nil)
-                }) { ok, _ in
-                    try? FileManager.default.removeItem(at: file)
-                    self.finish(ok, ok ? "Saved to Photos" : "Could not save")
-                }
-            } else {
-                guard let data = try? Data(contentsOf: tmp), let image = UIImage(data: data) else {
-                    finish(false, "Could not read image")
-                    return
-                }
-                PHPhotoLibrary.shared().performChanges({
-                    _ = PHAssetChangeRequest.creationRequestForAsset(from: image)
-                }) { ok, _ in
-                    self.finish(ok, ok ? "Saved to Photos" : "Could not save")
+                    var message = "Download failed"
+                    var ok = false
+                    if !items.isEmpty {
+                        let problem = await PhotoSaver.save(items)
+                        ok = problem == nil && items.count == list.count
+                        message = problem ?? (items.count == list.count ? "Saved to Photos"
+                                                                       : "Saved \(items.count) of \(list.count)")
+                    }
+                    files.forEach { try? FileManager.default.removeItem(at: $0) }
+                    self.noticeFeedback.notificationOccurred(ok ? .success : .error)
+                    self.page.showNotice(message)
                 }
             }
         }
