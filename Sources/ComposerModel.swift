@@ -26,8 +26,10 @@ struct PostCard {
     var handle: String
     var caption: String
     var isReel: Bool
+    /// The post's own video, when it has one.
+    var video: URL?
 
-    init(image: UIImage, avatar: UIImage?, handle: String, caption: String, isReel: Bool) {
+    init(image: UIImage, avatar: UIImage?, handle: String, caption: String, isReel: Bool, video: URL? = nil) {
         let upright = Renderer.prepared(image, longSide: 2160)
         self.image = upright
         self.preview = Renderer.prepared(upright, longSide: 1100)
@@ -35,6 +37,7 @@ struct PostCard {
         self.handle = handle
         self.caption = caption
         self.isReel = isReel
+        self.video = video
     }
 }
 
@@ -49,6 +52,8 @@ struct ComposerRequest: Identifiable {
 struct ComposerOutput {
     var mode: ComposerMode
     var images: [UIImage]
+    /// A finished story video (a file on this phone), instead of pictures.
+    var video: URL?
 }
 
 struct Photo: Identifiable {
@@ -428,6 +433,7 @@ enum DraftStore {
         var handle: String
         var caption: String
         var isReel: Bool
+        var video: URL?
     }
 
     private struct PageFile: Codable {
@@ -494,7 +500,7 @@ enum DraftStore {
             var card: CardFile?
             if let c = page.card, let image = write(c.image, "p\(p)-card.jpg") {
                 card = CardFile(image: image, avatar: write(c.avatar, "p\(p)-avatar.jpg"),
-                                handle: c.handle, caption: c.caption, isReel: c.isReel)
+                                handle: c.handle, caption: c.caption, isReel: c.isReel, video: c.video)
             }
             pages.append(PageFile(photos: photos, card: card, cardStyle: page.cardStyle, layout: page.layout,
                                   frame: page.frame, filter: page.filter, strength: page.strength,
@@ -517,8 +523,10 @@ enum DraftStore {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent("draft.json")),
               let file = try? JSONDecoder().decode(DraftFile.self, from: data) else { return false }
         func image(_ name: String?) -> UIImage? {
-            guard let name = name else { return nil }
-            return UIImage(contentsOfFile: dir.appendingPathComponent(name).path)
+            // Read fully into memory: saving a draft again replaces these files.
+            guard let name = name,
+                  let data = try? Data(contentsOf: dir.appendingPathComponent(name)) else { return nil }
+            return UIImage(data: data)
         }
         var pages: [ComposerPage] = []
         for f in file.pages {
@@ -526,7 +534,7 @@ enum DraftStore {
             page.photos = f.photos.compactMap { image($0) }.map { Photo($0) }
             if let c = f.card, let img = image(c.image) {
                 page.card = PostCard(image: img, avatar: image(c.avatar), handle: c.handle,
-                                     caption: c.caption, isReel: c.isReel)
+                                     caption: c.caption, isReel: c.isReel, video: c.video)
             }
             page.cardStyle = f.cardStyle
             page.layout = f.layout
