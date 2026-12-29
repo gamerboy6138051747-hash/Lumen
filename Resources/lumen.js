@@ -914,10 +914,10 @@
   // ---------------------------------------------------------------
   // Posts and reels you find: save them to Photos, or put them on your story.
   // ---------------------------------------------------------------
+  // Only sideways counts: the slides of a carousel sit side by side, and the
+  // post may be partly scrolled off the top when you tap its buttons.
   function visibleArea(r) {
-    var w = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
-    var h = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
-    return w * h;
+    return Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0)) * r.height;
   }
   // The picture or video showing in a post (the current slide of a carousel).
   function onScreen(scope, vid) {
@@ -1449,7 +1449,7 @@
   var pending = false;
   // Whole-page scans (pop-ups, suggested posts, the top bar) run at most
   // about once a second; the cheap checks run on every change.
-  var lastHeavy = 0;
+  var lastHeavy = 0, trailing = null;
   function tick() {
     try {
       ensureStyle();
@@ -1459,6 +1459,10 @@
       if (!active) return;
       var heavy = Date.now() - lastHeavy > 1200;
       if (heavy) { lastHeavy = Date.now(); hideAppPrompts(); }
+      else if (!trailing) {
+        // The page may go quiet now: make sure the full scan still follows.
+        trailing = setTimeout(function () { trailing = null; schedule(); }, 1250);
+      }
       if (quiet) return;
       if (heavy) markSuggested();
       routeCheck(false);
