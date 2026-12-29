@@ -101,7 +101,7 @@ final class PageModel: ObservableObject {
     }
 
     func toast(_ text: String) {
-        if activeTab == "reels" {
+        if activeTab == "reels" || creating {
             showNotice(text)
         } else {
             run("window.__lumenToast && window.__lumenToast(\(Self.jsString(text)))")
@@ -110,7 +110,9 @@ final class PageModel: ObservableObject {
 
     func showNotice(_ text: String) {
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { notice = text }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+        // Longer messages stay up long enough to read.
+        let time = max(1.8, Double(text.count) * 0.065)
+        DispatchQueue.main.asyncAfter(deadline: .now() + time) { [weak self] in
             guard let self = self, self.notice == text else { return }
             withAnimation(.easeOut(duration: 0.25)) { self.notice = nil }
         }
@@ -187,8 +189,22 @@ struct ContentView: View {
             }
 
             // Reels take the whole screen; the menu bar steps aside there.
-            if page.barVisible && !(page.activeTab == "reels" && page.reelsFullScreen) {
+            if page.barVisible && !(page.activeTab == "reels" && page.reelsFullScreen) && settings.barOff {
+                BarHandle()
+                    .transition(.opacity)
+                    .zIndex(1)
+            } else if page.barVisible && !(page.activeTab == "reels" && page.reelsFullScreen) {
                 NativeTabBar()
+                    // Swipe the bar down to put it away.
+                    .highPriorityGesture(DragGesture(minimumDistance: 14).onEnded { drag in
+                        guard drag.translation.height > 24, drag.translation.height > abs(drag.translation.width) else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        settings.barOff = true
+                        if !UserDefaults.standard.bool(forKey: "lumen.barHint") {
+                            UserDefaults.standard.set(true, forKey: "lumen.barHint")
+                            page.showNotice("Tap the line to bring the menu back")
+                        }
+                    })
                     .offset(y: page.barHidden ? 120 : 0)
                     .opacity(page.barHidden ? 0 : 1)
                     .animation(.spring(response: 0.32, dampingFraction: 0.86), value: page.barHidden)
@@ -223,6 +239,7 @@ struct ContentView: View {
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: page.barVisible)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: settings.barOff)
         .animation(.easeInOut(duration: 0.35), value: page.pageLoaded)
         .animation(.easeOut(duration: 0.15), value: page.tabLoading)
         .animation(.easeOut(duration: 0.15), value: page.activeTab)
