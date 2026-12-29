@@ -142,9 +142,9 @@
     'html.lumen-sheet #lumen-reelbar, html.lumen-sheet.lumen-reels body::before { display: none !important; }',
     '#lumen-reelbar svg { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)); }',
     // "Add to story" next to a post's share button.
-    '.lumen-tostory { display: inline-flex; align-items: center; justify-content: center; padding: 8px; color: inherit;',
+    '.lumen-tostory, .lumen-savepost { display: inline-flex; align-items: center; justify-content: center; padding: 8px; color: inherit;',
     '  cursor: pointer; -webkit-tap-highlight-color: transparent; background: none; border: 0; }',
-    '.lumen-tostory:active { transform: scale(0.88); }',
+    '.lumen-tostory:active, .lumen-savepost:active { transform: scale(0.88); }',
     '#lumen-reelbar.auto-on button[data-k="auto"] { background: rgb(var(--lumen-accent)); }',
     'html.lumen-override #lumen-reelbar button { border-radius: 0; border: 1px solid rgba(var(--lumen-accent), 0.6); }',
     '#lumen-pausehint { position: fixed; left: 50%; top: 50%; width: 76px; height: 76px; margin: -38px 0 0 -38px; z-index: 2147483001;',
@@ -311,6 +311,9 @@
     for (var j = 0; j < dialogs.length; j++) {
       var dlg = dialogs[j];
       if (dlg.classList.contains('lumen-hide')) continue;
+      // App pop-ups are short. A comment or share sheet that happens to
+      // mention "the app" must never be closed.
+      if ((dlg.textContent || '').length > 500 || dlg.querySelector('textarea, input, [contenteditable="true"]')) continue;
       if (!/(in the app|open instagram|get the app|use the app|open app|turn on notifications|save your login info|add instagram to your home screen)/i.test(dlg.textContent || '')) continue;
       var btns = dlg.querySelectorAll('button, [role="button"]');
       var dismissed = false;
@@ -460,9 +463,8 @@
   }
   function saveReel(b) {
     var vid = mainVideo();
-    var src = vid ? (vid.currentSrc || vid.src || '') : '';
-    if (!/^https?:/.test(src)) { window.__lumenToast('This reel can\u2019t be saved'); return; }
-    post({ type: 'save', kind: 'video', url: src });
+    if (!vid) { window.__lumenToast('No reel on screen'); return; }
+    if (!saveMedia(reelScope(vid), vid)) return;
     b.innerHTML = DONE_SVG;
     setTimeout(function () { b.innerHTML = SAVE_SVG; }, 1400);
   }
@@ -589,7 +591,10 @@
     if (!coreStyle && document.head) {
       coreStyle = document.createElement('style');
       coreStyle.id = 'lumen-core';
-      coreStyle.textContent = '.lumen-hide { display: none !important; }';
+      coreStyle.textContent = '.lumen-hide, html.lumen-create #lumen-reelbar, html.lumen-create #lumen-pausehint { display: none !important; }' +
+        ' html.lumen-create #lumen-toast { position: fixed; left: 50%; bottom: 100px; transform: translateX(-50%); z-index: 2147483647;' +
+        ' pointer-events: none; opacity: 0; background: rgba(20, 19, 28, 0.92); color: #fff; padding: 10px 16px; border-radius: 999px;' +
+        ' font: 600 14px -apple-system, sans-serif; white-space: nowrap; } html.lumen-create #lumen-toast.on { opacity: 1; }';
       document.head.appendChild(coreStyle);
     }
     if (on === creatingNow) return;
@@ -602,11 +607,16 @@
   // Stories: Lumen's composer feeds Instagram's own story upload. Tapping
   // Instagram's story button opens the composer instead of the bare picker.
   // ---------------------------------------------------------------
-  var lastTapText = '', lastTapAt = 0, storyInput = null, storyFile = null, storyAt = 0;
+  var OWN = '.lumen-tostory, .lumen-savepost, #lumen-reelbar';
+  var FRESH = 300000;
+  var lastTapText = '', lastTapAt = 0;
+  var storyInput = null, storyFile = null, storyAt = 0;
   var postInput = null, postFiles = null, postAt = 0;
+  // While Lumen opens Instagram's "+" menu itself, no file picker may open.
+  var menuUntil = 0;
   document.addEventListener('click', function (e) {
     var el = e.target && e.target.closest ? e.target.closest('a, button, [role="button"], [role="menuitem"], [aria-label]') : null;
-    if (!el) return;
+    if (!el || el.closest(OWN)) return;
     lastTapText = (el.getAttribute('aria-label') || '') + ' ' + label(el).slice(0, 60);
     lastTapAt = Date.now();
   }, true);
@@ -620,124 +630,377 @@
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
     } catch (e) {
-      window.__lumenToast('Instagram didn\u2019t take it, try its story button');
+      window.__lumenToast('Instagram didn\u2019t take it');
     }
+  }
+  function feedStory(input) {
+    var file = storyFile;
+    storyFile = null;
+    if (/^video/.test(file.type) && !/video|\*\/\*|^$/.test(input.accept || '')) {
+      post({ type: 'videoRefused' });
+      return;
+    }
+    feedInput(input, file);
+  }
+  // An input Instagram keeps in the page is dead once it leaves the page;
+  // one it never added to the page still works.
+  function usable(held) {
+    return held && (!held.inPage || document.contains(held.el));
   }
   var nativeClick = HTMLInputElement.prototype.click;
   HTMLInputElement.prototype.click = function () {
-    if (this.type === 'file' && !quiet && /image|^$/.test(this.accept || '')) {
-      if (storyFile && Date.now() - storyAt < 120000) {
-        var ready = storyFile;
-        storyFile = null;
-        feedInput(this, ready);
+    if (this.type === 'file' && !quiet && /image|video|\*|^$/.test(this.accept || '') &&
+        location.pathname.indexOf('/direct') !== 0) {
+      var now = Date.now();
+      if (now < menuUntil) {
+        if (postFiles) {
+          var many = postFiles;
+          postFiles = null;
+          menuUntil = 0;
+          feedInput(this, many);
+        }
         return;
       }
-      if (postFiles && Date.now() - postAt < 120000) {
-        var batch = postFiles;
-        postFiles = null;
-        feedInput(this, batch);
-        return;
-      }
-      if (Date.now() - lastTapAt < 3000 && /story/i.test(lastTapText)) {
-        storyInput = this;
+      var recent = now - lastTapAt < 3000;
+      var held = { el: this, inPage: document.contains(this) };
+      if (recent && /story/i.test(lastTapText)) {
+        if (storyFile && now - storyAt < FRESH) { feedStory(this); return; }
+        storyInput = held;
         post({ type: 'storyPick' });
         return;
       }
-      if (Date.now() - lastTapAt < 3000 && location.pathname.indexOf('/direct') !== 0 &&
-          /new post|create post|^\s*(post|create)\s*$/i.test(lastTapText.trim())) {
-        postInput = this;
+      if (recent && /new post|create post|^\s*(post|create)\s*$/i.test(lastTapText.trim())) {
+        if (postFiles && now - postAt < FRESH) {
+          var batch = postFiles;
+          postFiles = null;
+          feedInput(this, batch);
+          return;
+        }
+        postInput = held;
         post({ type: 'postPick' });
         return;
       }
     }
     return nativeClick.apply(this, arguments);
   };
-  window.__lumenStoryFile = function (b64) {
-    var bin = atob(b64), bytes = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    var file = new File([bytes], 'story.jpg', { type: 'image/jpeg', lastModified: Date.now() });
-    if (storyInput && document.contains(storyInput)) {
-      var input = storyInput;
-      storyInput = null;
-      feedInput(input, file);
-      return 'fed';
-    }
+  // "Instagram's own uploader": the picker you'd get without Lumen.
+  window.__lumenNativePick = function (kind) {
+    var held = kind === 'story' ? storyInput : postInput;
     storyInput = null;
-    storyFile = file;
-    storyAt = Date.now();
-    var cands = document.querySelectorAll('[aria-label], [role="menuitem"], button, [role="button"]');
-    for (var j = 0; j < cands.length; j++) {
-      var t = (cands[j].getAttribute('aria-label') || '') + ' ' + label(cands[j]).slice(0, 60);
-      if (/add to (your )?story|new story|create story/i.test(t) && cands[j].getClientRects().length) {
-        lastTapText = 'story';
-        lastTapAt = Date.now();
-        (cands[j].closest('a, button, [role="button"], [role="menuitem"]') || cands[j]).click();
-        return 'started';
-      }
-    }
-    return 'waiting';
-  };
-  function toFile(b64, name) {
-    var bin = atob(b64), bytes = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new File([bytes], name, { type: 'image/jpeg', lastModified: Date.now() });
-  }
-  window.__lumenPostFiles = function (list) {
-    var files = [];
-    for (var i = 0; i < list.length; i++) files.push(toFile(list[i], 'post-' + (i + 1) + '.jpg'));
-    if (postInput && document.contains(postInput)) {
-      var input = postInput;
-      postInput = null;
-      feedInput(input, files);
-      return 'fed';
-    }
     postInput = null;
-    postFiles = files;
-    postAt = Date.now();
-    var cands = document.querySelectorAll('svg[aria-label="New post"], [aria-label="New post"], [aria-label="Create"]');
-    for (var j = 0; j < cands.length; j++) {
-      var hit = cands[j].closest('a, button, [role="button"], [role="link"]') || cands[j];
-      if (!hit.getClientRects().length) continue;
-      lastTapText = 'post';
-      lastTapAt = Date.now();
-      hit.click();
-      return 'started';
-    }
-    return 'waiting';
+    if (!usable(held)) return false;
+    nativeClick.call(held.el);
+    return true;
   };
 
   // ---------------------------------------------------------------
-  // Posts and reels you find, onto your story: Lumen collects the picture,
-  // the poster's name and photo and the caption; the composer makes a card.
+  // Hand-off: walk Instagram's own buttons to its upload for you. If none
+  // of them turns up, the app asks you to tap it yourself.
+  // ---------------------------------------------------------------
+  var CLICKABLE = 'a, button, [role="button"], [role="menuitem"], [role="link"]';
+  function shown(el) {
+    if (el.closest(OWN)) return false;
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function findBy(selector, re) {
+    var els = document.querySelectorAll(selector);
+    for (var i = 0; i < els.length; i++) {
+      if (!shown(els[i])) continue;
+      var a = (els[i].getAttribute('aria-label') || '').trim();
+      var t = (els[i].textContent || '').trim();
+      if (re.test(a) || (t.length < 60 && re.test(t))) return els[i];
+    }
+    return null;
+  }
+  function press(el, name) {
+    var hit = el.closest(CLICKABLE) || el;
+    if (hit.click) hit.click(); else hit.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    lastTapText = name;
+    lastTapAt = Date.now();
+  }
+  function pressAs(el, name) {
+    // The name must be known while the click runs: Instagram opens its file
+    // picker inside it.
+    var hit = el.closest(CLICKABLE) || el;
+    var tag = function () { lastTapText = name; lastTapAt = Date.now(); };
+    hit.addEventListener('click', tag, { capture: true, once: true });
+    press(el, name);
+    hit.removeEventListener('click', tag, true);
+  }
+  var walkID = 0;
+  function handOff(kind) {
+    var id = ++walkID, start = Date.now(), wentHome = false, menu = 0, tile = false;
+    var story = kind === 'story';
+    function waiting() { return story ? !!storyFile : !!postFiles; }
+    function step() {
+      if (id !== walkID || !waiting()) { menuUntil = 0; return; }
+      if (Date.now() - start > 12000) { giveUp(); return; }
+      var direct = story ? findBy('[aria-label], ' + CLICKABLE, /^(add to (your )?story|new story|create story|add story)$/i) : null;
+      if (direct) { pressAs(direct, 'story'); setTimeout(step, 1500); return; }
+      if (location.pathname !== '/') {
+        if (wentHome) { setTimeout(step, 300); return; }
+        wentHome = true;
+        var home = document.querySelector('a[href="/"]');
+        if (!home) { giveUp(); return; }
+        home.click();
+        setTimeout(step, 900);
+        return;
+      }
+      if (menu === 0) {
+        menu = 1;
+        var plus = findBy('svg[aria-label], [aria-label]', /^(new post|create|new)$/i);
+        if (plus) {
+          menuUntil = Date.now() + 1200;
+          pressAs(plus, 'menu');
+          setTimeout(step, 700);
+          return;
+        }
+      }
+      if (menu === 1) {
+        menu = 2;
+        menuUntil = 0;
+        var item = findBy('[role="menuitem"], [role="dialog"] *, [role="menu"] *, ' + CLICKABLE, story ? /^story$/i : /^post$/i);
+        if (item) { pressAs(item, story ? 'story' : 'post'); setTimeout(step, 1500); return; }
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+      }
+      if (story && !tile) {
+        tile = true;
+        var mine = findBy(CLICKABLE, /^your story$/i);
+        if (mine) {
+          pressAs(mine, 'story');
+          setTimeout(function () {
+            // You already have a story up: that opened it. Step back out.
+            if (storyFile && location.pathname.indexOf('/stories/') === 0) history.back();
+            setTimeout(step, 700);
+          }, 1300);
+          return;
+        }
+      }
+      giveUp();
+    }
+    function giveUp() {
+      menuUntil = 0;
+      post({ type: 'needTap', kind: kind });
+    }
+    step();
+    return 'started';
+  }
+  function toBytes(b64) {
+    var bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  function takeStory(file) {
+    var held = storyInput;
+    storyInput = null;
+    storyFile = file;
+    storyAt = Date.now();
+    if (usable(held)) { feedStory(held.el); return 'fed'; }
+    return handOff('story');
+  }
+  window.__lumenStoryFile = function (b64) {
+    return takeStory(new File([toBytes(b64)], 'story.jpg', { type: 'image/jpeg', lastModified: Date.now() }));
+  };
+  // Videos arrive in pieces.
+  var pieces = [];
+  window.__lumenStoryVideo = function (b64, first, last) {
+    if (first) pieces = [];
+    pieces.push(toBytes(b64));
+    if (!last) return 'more';
+    var file = new File(pieces, 'story.mp4', { type: 'video/mp4', lastModified: Date.now() });
+    pieces = [];
+    return takeStory(file);
+  };
+  window.__lumenPostFiles = function (list) {
+    var files = [];
+    for (var i = 0; i < list.length; i++) {
+      files.push(new File([toBytes(list[i])], 'post-' + (i + 1) + '.jpg', { type: 'image/jpeg', lastModified: Date.now() }));
+    }
+    var held = postInput;
+    postInput = null;
+    if (usable(held)) { feedInput(held.el, files); return 'fed'; }
+    postFiles = files;
+    postAt = Date.now();
+    return handOff('post');
+  };
+
+  // ---------------------------------------------------------------
+  // What's in each post: Instagram sends every post's full-size pictures and
+  // videos along with the page. Lumen keeps their addresses (in memory only)
+  // so Save and Add to story get the real files, videos included.
+  // ---------------------------------------------------------------
+  var media = {}, mediaOrder = [], byFile = {};
+  function fileOf(u) {
+    try { return new URL(u, location.origin).pathname.split('/').pop(); } catch (e) { return ''; }
+  }
+  function largest(list) {
+    var best = null;
+    for (var i = 0; list && i < list.length; i++) {
+      if (!list[i] || !(list[i].url || list[i].src)) continue;
+      if (!best || (list[i].width || list[i].config_width || 0) > (best.width || best.config_width || 0)) best = list[i];
+    }
+    return best ? (best.url || best.src) : '';
+  }
+  function remember(o, code) {
+    var kids = o.carousel_media;
+    if ((!kids || !kids.length) && o.edge_sidecar_to_children && o.edge_sidecar_to_children.edges) {
+      kids = o.edge_sidecar_to_children.edges.map(function (e) { return e && e.node; });
+    }
+    var items = [], files = [];
+    (kids && kids.length ? kids : [o]).forEach(function (m) {
+      if (!m) return;
+      var cands = (m.image_versions2 && m.image_versions2.candidates) || m.display_resources || [];
+      var it = { image: largest(cands) || m.display_url || '', video: largest(m.video_versions) || m.video_url || '' };
+      if (!it.image && !it.video) return;
+      var n = items.push(it) - 1;
+      cands.concat(m.video_versions || [], [{ url: it.image }, { url: it.video }]).forEach(function (c) {
+        var f = c && (c.url || c.src) && fileOf(c.url || c.src);
+        if (f) files.push([f, n]);
+      });
+    });
+    if (!items.length) return;
+    var old = media[code];
+    var hasVideo = function (l) { return l.some(function (x) { return x.video; }); };
+    if (old && (old.items.length > items.length || (hasVideo(old.items) && !hasVideo(items)))) return;
+    var user = o.user || o.owner || {};
+    var cap = o.caption && typeof o.caption === 'object' ? o.caption.text : o.caption;
+    if (!cap && o.edge_media_to_caption && o.edge_media_to_caption.edges && o.edge_media_to_caption.edges[0]) {
+      cap = o.edge_media_to_caption.edges[0].node.text;
+    }
+    if (!old) mediaOrder.push(code);
+    media[code] = { code: code, items: items, files: files, user: user.username || (old && old.user) || '',
+      avatar: user.profile_pic_url || (old && old.avatar) || '', caption: typeof cap === 'string' ? cap : '' };
+    files.forEach(function (f) { byFile[f[0]] = { code: code, index: f[1] }; });
+    if (mediaOrder.length > 500) {
+      var gone = media[mediaOrder.shift()];
+      if (gone) {
+        delete media[gone.code];
+        gone.files.forEach(function (f) { if (byFile[f[0]] && byFile[f[0]].code === gone.code) delete byFile[f[0]]; });
+      }
+    }
+  }
+  function walk(top) {
+    var stack = [top], left = 200000;
+    while (stack.length && left-- > 0) {
+      var o = stack.pop();
+      if (!o || typeof o !== 'object') continue;
+      var code = o.code || o.shortcode;
+      if (typeof code === 'string' && (o.image_versions2 || o.video_versions || o.carousel_media || o.display_url)) remember(o, code);
+      for (var k in o) { if (o[k] && typeof o[k] === 'object') stack.push(o[k]); }
+    }
+  }
+  var HAS_MEDIA = /"(image_versions2|video_versions|display_url|carousel_media)"/;
+  function learn(text) {
+    if (typeof text !== 'string' || !HAS_MEDIA.test(text)) return;
+    text = text.replace(/^for\s*\(;;\);/, '');
+    try { walk(JSON.parse(text)); return; } catch (e) {}
+    text.split('\n').forEach(function (line) {
+      if (!HAS_MEDIA.test(line)) return;
+      try { walk(JSON.parse(line)); } catch (e) {}
+    });
+  }
+  var readScripts = new WeakSet();
+  function learnFromPage() {
+    var list = document.querySelectorAll('script[type="application/json"]');
+    for (var i = 0; i < list.length; i++) {
+      if (readScripts.has(list[i])) continue;
+      readScripts.add(list[i]);
+      learn(list[i].textContent);
+    }
+  }
+  var DATA_URL = /\/graphql|\/api\/v1\//;
+
+  // ---------------------------------------------------------------
+  // Posts and reels you find: save them to Photos, or put them on your story.
   // ---------------------------------------------------------------
   function visibleArea(r) {
     var w = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
     var h = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
     return w * h;
   }
-  function cardData(scope, vid) {
-    var d = { type: 'toStory' }, best = null, bestArea = 0;
+  // The picture or video showing in a post (the current slide of a carousel).
+  function onScreen(scope, vid) {
+    var img = null, area = 0, i, a;
     var imgs = scope.querySelectorAll('img');
-    for (var i = 0; i < imgs.length; i++) {
+    for (i = 0; i < imgs.length; i++) {
       if (/profile picture/i.test(imgs[i].alt || '')) continue;
-      var a = visibleArea(imgs[i].getBoundingClientRect());
-      if (a > bestArea && imgs[i].getBoundingClientRect().width > 120) { bestArea = a; best = imgs[i]; }
+      var r = imgs[i].getBoundingClientRect();
+      a = visibleArea(r);
+      if (a > area && r.width > 120) { area = a; img = imgs[i]; }
     }
     if (!vid) {
       var vids = scope.querySelectorAll('video');
-      for (var v = 0; v < vids.length; v++) {
-        if (visibleArea(vids[v].getBoundingClientRect()) > bestArea * 0.8) vid = vids[v];
+      for (i = 0; i < vids.length; i++) {
+        a = visibleArea(vids[i].getBoundingClientRect());
+        if (a > 0 && a >= area * 0.8) { area = a; vid = vids[i]; }
       }
     }
-    var media = vid || best;
+    return { img: img, vid: vid };
+  }
+  var CODE = /\/(?:p|reels?|tv)\/([A-Za-z0-9_-]{5,})/;
+  function lookup(scope, seen) {
+    learnFromPage();
+    var names = [];
+    if (seen.vid) names.push(seen.vid.poster, seen.vid.currentSrc || seen.vid.src);
+    if (seen.img) names.push(seen.img.currentSrc || seen.img.src);
+    for (var i = 0; i < names.length; i++) {
+      var hit = names[i] && byFile[fileOf(names[i])];
+      if (hit && media[hit.code]) return { rec: media[hit.code], index: hit.index };
+    }
+    var links = scope.querySelectorAll('a[href]'), code = null;
+    for (var j = 0; j < links.length && !code; j++) {
+      var m = links[j].getAttribute('href').match(CODE);
+      if (m && media[m[1]]) code = m[1];
+    }
+    if (!code) {
+      var here = location.pathname.match(CODE);
+      if (here && media[here[1]]) code = here[1];
+    }
+    if (!code) return null;
+    var rec = media[code], index = 0;
+    // A video slide with no name to go by: it's the post's video.
+    if (seen.vid) for (var k = 0; k < rec.items.length; k++) { if (rec.items[k].video) { index = k; break; } }
+    return { rec: rec, index: index };
+  }
+  function saveMedia(scope, vid) {
+    var seen = onScreen(scope, vid), found = lookup(scope, seen), items = [], index = 0;
+    if (found) {
+      items = found.rec.items.map(function (it) {
+        return it.video ? { kind: 'video', url: it.video } : { kind: 'image', url: it.image };
+      });
+      index = found.index;
+      if (seen.vid && items[index].kind !== 'video') items = [];
+    }
+    if (!items.length && seen.vid) {
+      var src = seen.vid.currentSrc || seen.vid.src || '';
+      if (/^https?:/.test(src)) items = [{ kind: 'video', url: src }];
+    } else if (!items.length && seen.img) {
+      items = [{ kind: 'image', url: bestFromSrcset(seen.img) }];
+    }
+    if (!items.length) {
+      window.__lumenToast(seen.vid ? 'Open the post first, then save' : 'Nothing to save here');
+      return false;
+    }
+    if (index >= items.length) index = 0;
+    post({ type: 'save', items: items, index: index });
+    return true;
+  }
+  function cardData(scope, vid) {
+    var seen = onScreen(scope, vid), found = lookup(scope, seen);
+    var d = { type: 'toStory' };
+    vid = seen.vid;
+    var shownEl = vid || seen.img;
     if (vid) {
       d.isVideo = true;
       d.poster = vid.poster || '';
-    } else if (best) {
-      d.image = bestFromSrcset(best);
+      var src = vid.currentSrc || vid.src || '';
+      if (/^https?:/.test(src)) d.video = src;
+    } else if (seen.img) {
+      d.image = bestFromSrcset(seen.img);
     }
-    if (media) {
-      var r = media.getBoundingClientRect();
+    if (shownEl) {
+      var r = shownEl.getBoundingClientRect();
       d.rect = { x: Math.max(0, r.left), y: Math.max(0, r.top),
         w: Math.min(r.right, window.innerWidth) - Math.max(0, r.left),
         h: Math.min(r.bottom, window.innerHeight) - Math.max(0, r.top) };
@@ -759,14 +1022,21 @@
             !/^(\d[\d,.kKmM]*\s+)?(likes?|comments?|views?)$/i.test(txt) && !/^View all/i.test(txt)) caption = txt;
       }
     }
+    if (found) {
+      var it = found.rec.items[found.index];
+      if (it.image) d.image = it.image;
+      if (it.video) { d.isVideo = true; d.video = it.video; }
+      if (found.rec.user) d.handle = found.rec.user;
+      if (found.rec.avatar) d.avatar = found.rec.avatar;
+      if (found.rec.caption) caption = found.rec.caption;
+    }
     d.caption = (caption || '').replace(/\s+/g, ' ').trim().slice(0, 300);
     var link = scope.querySelector('a[href*="/p/"], a[href*="/reel/"]');
-    d.url = link ? new URL(link.getAttribute('href'), location.origin).href : location.href;
+    d.url = found ? location.origin + '/p/' + found.rec.code + '/'
+      : (link ? new URL(link.getAttribute('href'), location.origin).href : location.href);
     return d;
   }
-  function reelToStory() {
-    var vid = mainVideo();
-    if (!vid) { window.__lumenToast('No reel on screen'); return; }
+  function reelScope(vid) {
     var scope = vid.parentElement;
     for (var i = 0; i < 12 && scope && scope !== document.body; i++) {
       var named = scope.querySelector('a[href^="/"]');
@@ -774,48 +1044,84 @@
           /^[A-Za-z0-9._]{2,30}$/.test((named.textContent || '').trim())) break;
       scope = scope.parentElement;
     }
-    var d = cardData(scope || document.body, vid);
-    if (/^\/reels?\//.test(location.pathname) && !/\/(p|reel)\//.test(d.url || '')) d.url = location.href;
-    post(d);
+    return scope || document.body;
   }
-  function addStoryButtons() {
-    var shares = document.querySelectorAll('article svg[aria-label="Share"], article svg[aria-label="Share Post"]');
+  function reelToStory() {
+    var vid = mainVideo();
+    if (!vid) { window.__lumenToast('No reel on screen'); return; }
+    post(cardData(reelScope(vid), vid));
+  }
+  // The post around a button: its article, or on a post's own page the
+  // smallest box that also holds the picture or video.
+  function postScope(btn) {
+    var art = btn.closest('article');
+    if (art) return art;
+    for (var n = btn.parentElement, d = 0; n && n !== document.body && d < 16; n = n.parentElement, d++) {
+      var seen = onScreen(n, null);
+      if (seen.img || seen.vid || n.querySelector('video')) return n;
+    }
+    return null;
+  }
+  function postButton(cls, name, svg, run) {
+    var b = document.createElement('div');
+    b.className = cls;
+    b.setAttribute('role', 'button');
+    b.setAttribute('aria-label', name);
+    b.innerHTML = svg.replace('width="20" height="20"', 'width="24" height="24"');
+    b.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var scope = postScope(e.currentTarget);
+      post({ type: 'tap' });
+      if (scope) run(scope);
+    }, true);
+    return b;
+  }
+  function addPostButtons() {
+    if (/^\/(reels?|direct|stories|create|accounts)\b/.test(location.pathname)) return;
+    var shares = document.querySelectorAll('main svg[aria-label="Share"], main svg[aria-label="Share Post"], ' +
+      'article svg[aria-label="Share"], article svg[aria-label="Share Post"], article svg[aria-label="Send"]');
     for (var i = 0; i < shares.length; i++) {
       var btn = shares[i].closest('button, [role="button"]');
-      if (!btn || !btn.parentElement || btn.parentElement.querySelector('.lumen-tostory')) continue;
-      var add = document.createElement('div');
-      add.className = 'lumen-tostory';
-      add.setAttribute('role', 'button');
-      add.setAttribute('aria-label', 'Add to story');
-      add.innerHTML = STORY_SVG.replace('width="20" height="20"', 'width="24" height="24"');
-      add.addEventListener('click', function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        var art = e.currentTarget.closest('article');
-        if (art) post(cardData(art, null));
-      }, true);
-      btn.insertAdjacentElement('afterend', add);
+      if (!btn || !btn.parentElement || btn.parentElement.querySelector('.lumen-tostory') || !postScope(btn)) continue;
+      var story = postButton('lumen-tostory', 'Add to story', STORY_SVG, function (scope) { post(cardData(scope, null)); });
+      var save = postButton('lumen-savepost', 'Save to Photos', SAVE_SVG, function (scope) { saveMedia(scope, null); });
+      btn.insertAdjacentElement('afterend', story);
+      story.insertAdjacentElement('afterend', save);
     }
   }
 
   // ---------------------------------------------------------------
   // Uploads: when Instagram confirms a story or post, tell Lumen, and if its
-  // "uploading" screen is still up afterwards, Lumen reloads the page.
+  // "uploading" screen is still up afterwards, Lumen goes back to your feed.
   // ---------------------------------------------------------------
   var uploadSent = 0, uploadDone = 0;
   function stuckUpload() {
+    if (location.pathname.indexOf('/create') === 0) return true;
     var els = document.querySelectorAll('div, span, p');
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       if (el.children.length > 1) continue;
       var t = (el.textContent || '').trim();
-      if (t.length < 40 && /^(uploading|posting|sharing)\b/i.test(t) && el.getClientRects().length) return true;
+      if (t.length < 40 && /^(uploading|posting|sharing)(\s+(to\s+)?(your\s+)?(story|post|photo|reel|video))?\s*(\u2026|\.{2,3})?$/i.test(t) &&
+          el.getClientRects().length) return true;
     }
     return false;
   }
   function uploaded(url, status) {
-    if (status < 200 || status >= 300) return;
-    if (/rupload_ig/.test(url)) { uploadSent = Date.now(); return; }
+    if (status < 200 || status >= 300 || location.pathname.indexOf('/direct') === 0) return;
+    if (/rupload_ig/.test(url)) {
+      var sent = uploadSent = Date.now();
+      // Safety net: it went up but Instagram never said it finished.
+      setTimeout(function () {
+        if (uploadSent !== sent || uploadDone >= sent || !stuckUpload()) return;
+        // Still choosing or captioning on Instagram's own editor: leave it be.
+        if (location.pathname.indexOf('/create') === 0 && !/uploading|posting|sharing/i.test(document.body.innerText || '')) return;
+        uploadDone = Date.now();
+        post({ type: 'uploaded', kind: 'story', stuck: true });
+      }, 20000);
+      return;
+    }
     if (!/configure/.test(url)) return;
     uploadDone = Date.now();
     var kind = /story/.test(url) ? 'story' : 'post';
@@ -828,34 +1134,35 @@
       return open.apply(this, arguments);
     };
     X.send = function () {
-      var xhr = this;
-      if (/configure|rupload_ig/.test(xhr.__lumenUrl || '')) {
-        xhr.addEventListener('loadend', function () { uploaded(xhr.__lumenUrl, xhr.status); });
+      var xhr = this, url = xhr.__lumenUrl || '';
+      if (/configure|rupload_ig/.test(url)) {
+        xhr.addEventListener('loadend', function () { uploaded(url, xhr.status); });
+      } else if (DATA_URL.test(url)) {
+        xhr.addEventListener('load', function () {
+          var kind = xhr.responseType;
+          if (kind !== '' && kind !== 'text' && kind !== 'json') return;
+          var body = kind === 'json' ? xhr.response : xhr.responseText;
+          setTimeout(function () { if (kind === 'json') walk(body); else learn(body); }, 60);
+        });
       }
       return send.apply(this, arguments);
     };
     var nativeFetch = window.fetch;
     if (nativeFetch) {
       window.fetch = function (input) {
-        var url = typeof input === 'string' ? input : ((input && input.url) || '');
+        var url = typeof input === 'string' ? input : ((input && (input.url || input.href)) || '');
         var p = nativeFetch.apply(this, arguments);
         if (/configure|rupload_ig/.test(url)) {
           p.then(function (r) { uploaded(url, r.status); }, function () {});
+        } else if (DATA_URL.test(url)) {
+          p.then(function (r) {
+            r.clone().text().then(function (t) { setTimeout(function () { learn(t); }, 60); }, function () {});
+          }, function () {});
         }
         return p;
       };
     }
   })();
-  // Safety net: the picture went up but Instagram never said it finished.
-  function uploadWatch() {
-    if (!uploadSent || uploadDone > uploadSent) return;
-    var age = Date.now() - uploadSent;
-    if (age > 60000) { uploadSent = 0; return; }
-    if (age > 15000 && stuckUpload()) {
-      uploadSent = 0;
-      post({ type: 'uploaded', kind: 'story', stuck: true });
-    }
-  }
 
   // Instagram's top bar becomes frosted glass.
   function markTopbar() {
@@ -966,6 +1273,10 @@
       for (var i = 0; i < vids.length; i++) { try { vids[i].pause(); } catch (e) {} }
     } else {
       reportChrome(true);
+      // The app brings its bar back on every tab switch; stay in step, or
+      // the next scroll down wouldn't hide it.
+      barDown = false;
+      scrollEl = null;
       lastHeavy = 0;
       post({ type: 'creating', on: creatingNow });
       if (root.classList.contains('lumen-reels')) setTimeout(resumeReel, 60);
@@ -1020,7 +1331,7 @@
   };
   window.addEventListener('popstate', function () {
     if (active && !quiet) startProgress();
-    requestAnimationFrame(function () { routeCheck(false); pageEnter(); });
+    requestAnimationFrame(function () { creatorMode(); routeCheck(false); pageEnter(); });
     restoreIfLost(location.pathname);
   });
 
@@ -1097,7 +1408,7 @@
            (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable) &&
            !(target && ae.contains(target))) ? startY : null;
     cancelPress();
-    if (target && target.closest('#lumen-inboxbar, .lumen-dl, #lumen-reelbar')) return;
+    if (target && target.closest(OWN)) return;
     pressTimer = setTimeout(longPress, 550);
   }, { passive: true, capture: true });
 
@@ -1154,8 +1465,8 @@
       reportChrome(false);
       reelsPage();
       if (heavy && !creatingNow) markTopbar();
-      if (heavy && !creatingNow) addStoryButtons();
-      if (heavy) uploadWatch();
+      if (heavy && !creatingNow) addPostButtons();
+      if (heavy) learnFromPage();
     } catch (e) {}
   }
   function schedule() {
