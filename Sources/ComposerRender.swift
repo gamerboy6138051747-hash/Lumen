@@ -103,6 +103,7 @@ enum Renderer {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = opaque
+        format.preferredRange = .standard
         return format
     }
 
@@ -149,6 +150,7 @@ enum Renderer {
     static func palette(_ image: UIImage?) -> [UIColor] {
         let fallback: [UIColor] = [UIColor(red: 0.95, green: 0.55, blue: 0.35, alpha: 1),
                                    UIColor(red: 0.55, green: 0.35, blue: 0.85, alpha: 1),
+                                   UIColor(red: 0.9, green: 0.3, blue: 0.5, alpha: 1),
                                    UIColor(red: 0.08, green: 0.07, blue: 0.12, alpha: 1)]
         guard let image = image, let cg = prepared(image, longSide: 24).cgImage else { return fallback }
         let w = cg.width, h = cg.height
@@ -226,6 +228,12 @@ enum Renderer {
 enum Filters {
     static func apply(_ image: UIImage, look: FilterLook, strength: Double, adjust: Adjust, accent: UIColor) -> UIImage {
         guard look != .none || !adjust.isNeutral, let input = CIImage(image: image) else { return image }
+        let out = process(input, look: look, strength: strength, adjust: adjust, accent: accent)
+        return Renderer.cgImage(out, extent: input.extent) ?? image
+    }
+
+    /// The same look on any picture or video frame.
+    static func process(_ input: CIImage, look: FilterLook, strength: Double, adjust: Adjust, accent: UIColor) -> CIImage {
         let extent = input.extent
         var out = input
         if look != .none {
@@ -234,8 +242,7 @@ enum Filters {
                 kCIInputTargetImageKey: styled, kCIInputTimeKey: strength,
             ])
         }
-        out = adjusted(out, adjust, extent: extent)
-        return Renderer.cgImage(out.cropped(to: extent), extent: extent) ?? image
+        return adjusted(out, adjust, extent: extent).cropped(to: extent)
     }
 
     private static func gains(_ image: CIImage, r: CGFloat, g: CGFloat, b: CGFloat, lift: CGFloat = 0) -> CIImage {
@@ -366,7 +373,8 @@ enum Backdrops {
                          to: CGPoint(x: size.width / 2 + dx, y: size.height / 2 + dy))
             case .mesh:
                 // Blobs of the photo's colours, drawn small and softened.
-                let small = CGSize(width: size.width / 6, height: size.height / 6)
+                // Always at the same small size, so the preview matches the result.
+                let small = CGSize(width: 120, height: (120 * size.height / max(1, size.width)).rounded())
                 let blobs = UIGraphicsImageRenderer(size: small, format: Renderer.format(opaque: true)).image { s in
                     colors[3].setFill()
                     s.cgContext.fill(CGRect(origin: .zero, size: small))
@@ -630,13 +638,13 @@ enum TextArt {
 enum Subjects {
     /// The main picture of a page: the card, the collage or the framed photo,
     /// with the filter applied. Preview uses the smaller copies.
-    static func render(_ page: ComposerPage, preview: Bool, accent: UIColor) -> UIImage? {
+    static func render(_ page: ComposerPage, preview: Bool, accent: UIColor, part: Cards.Part = .all) -> UIImage? {
         func filtered(_ image: UIImage) -> UIImage {
             Filters.apply(image, look: page.filter, strength: page.strength, adjust: page.adjust, accent: accent)
         }
         if let card = page.card {
             return Cards.render(card, image: filtered(preview ? card.preview : card.image), style: page.cardStyle,
-                                scale: preview ? 0.6 : 1)
+                                scale: preview ? 0.6 : 1, part: part)
         }
         let photos = page.photos.map { filtered(preview ? $0.preview : $0.image) }
         guard let first = photos.first else { return nil }
@@ -683,7 +691,19 @@ enum Frames {
 }
 
 enum Cards {
-    static func render(_ card: PostCard, image: UIImage, style: CardStyle, scale: CGFloat) -> UIImage {
+    enum Part {
+        /// The whole card.
+        case all
+        /// Without the play mark: a real video goes on top.
+        case behindVideo
+        /// Only what sits on top of the picture (the handle in Clean).
+        case overVideo
+    }
+
+    static func corner(_ style: CardStyle) -> CGFloat { style == .polaroid ? 0 : (style == .clean ? 36 : 22) }
+
+    static func render(_ card: PostCard, image: UIImage, style: CardStyle, scale: CGFloat, part: Part = .all,
+                       imageRect: ((CGRect) -> Void)? = nil) -> UIImage {
         let W: CGFloat = 1000 * scale
         let u = W / 1000
         let pad: CGFloat = style == .clean ? 0 : 26 * u
@@ -718,6 +738,10 @@ enum Cards {
         return UIGraphicsImageRenderer(size: size, format: Renderer.format()).image { ctx in
             let cg = ctx.cgContext
             let all = CGRect(origin: .zero, size: size)
+            if part == .overVideo {
+                if style == .clean { handlePill(card, u: u, imgRect: CGRect(x: 0, y: 0, width: imgW, height: imgH)) }
+                return
+            }
             switch style {
             case .clean:
                 break
@@ -749,11 +773,12 @@ enum Cards {
             }
 
             let imgRect = CGRect(x: pad, y: y, width: imgW, height: imgH)
+            imageRect?(imgRect)
             cg.saveGState()
-            UIBezierPath(roundedRect: imgRect, cornerRadius: style == .polaroid ? 0 : (style == .clean ? 36 : 22) * u).addClip()
+            UIBezierPath(roundedRect: imgRect, cornerRadius: corner(style) * u).addClip()
             Renderer.drawFilling(image, in: imgRect)
             cg.restoreGState()
-            if card.isReel { playMark(cg, center: CGPoint(x: imgRect.midX, y: imgRect.midY), size: 120 * u) }
+            if card.isReel && part == .all { playMark(cg, center: CGPoint(x: imgRect.midX, y: imgRect.midY), size: 120 * u) }
             y += imgH
 
             if let text = captionText {
@@ -762,23 +787,26 @@ enum Cards {
             }
             if style == .polaroid {
                 let hand = FontBook.uiFont("caveat", size: 52 * u)
-                let name = NSAttributedString(string: "@" + card.handle, attributes: [
+                let name = NSAttributedString(string: card.handle.isEmpty ? "" : "@" + card.handle, attributes: [
                     .font: hand, .foregroundColor: UIColor(white: 0.15, alpha: 1),
                 ])
                 let s = name.size()
                 name.draw(at: CGPoint(x: W / 2 - s.width / 2, y: y + (polaroidH + pad - s.height) / 2))
             }
-            if style == .clean {
-                let label = NSAttributedString(string: "@" + card.handle, attributes: [
-                    .font: FontBook.uiFont("modern", size: 30 * u), .foregroundColor: UIColor.white,
-                ])
-                let s = label.size()
-                let pill = CGRect(x: 24 * u, y: imgRect.maxY - s.height - 50 * u, width: s.width + 36 * u, height: s.height + 18 * u)
-                UIColor(white: 0, alpha: 0.5).setFill()
-                UIBezierPath(roundedRect: pill, cornerRadius: pill.height / 2).fill()
-                label.draw(at: CGPoint(x: pill.minX + 18 * u, y: pill.minY + 9 * u))
-            }
+            if style == .clean { handlePill(card, u: u, imgRect: imgRect) }
         }
+    }
+
+    private static func handlePill(_ card: PostCard, u: CGFloat, imgRect: CGRect) {
+        guard !card.handle.isEmpty else { return }
+        let label = NSAttributedString(string: "@" + card.handle, attributes: [
+            .font: FontBook.uiFont("modern", size: 30 * u), .foregroundColor: UIColor.white,
+        ])
+        let s = label.size()
+        let pill = CGRect(x: 24 * u, y: imgRect.maxY - s.height - 50 * u, width: s.width + 36 * u, height: s.height + 18 * u)
+        UIColor(white: 0, alpha: 0.5).setFill()
+        UIBezierPath(roundedRect: pill, cornerRadius: pill.height / 2).fill()
+        label.draw(at: CGPoint(x: pill.minX + 18 * u, y: pill.minY + 9 * u))
     }
 
     private static func playMark(_ cg: CGContext, center: CGPoint, size: CGFloat) {
@@ -875,28 +903,54 @@ enum Composite {
     /// How much of the canvas the main picture fills at scale 1.
     static let margin: CGFloat = 0.86
 
-    static func render(_ page: ComposerPage, size: CGSize, accent: UIColor) -> UIImage {
-        let base = page.baseImage
-        let palette = Renderer.palette(page.basePreview)
-        let background = Backdrops.render(page.backdrop, size: size, base: base, palette: palette,
-                                          solid: page.solid.ui, seed: page.seed, accent: accent)
-        let subject = Subjects.render(page, preview: false, accent: accent)
+    enum Layer {
+        case all
+        /// Everything behind a story video.
+        case behindVideo
+        /// Everything on top of it: words, stickers and drawing.
+        case overVideo
+    }
 
-        return UIGraphicsImageRenderer(size: size, format: Renderer.format(opaque: true)).image { ctx in
+    /// Where a picture's own points land on the canvas.
+    static func placement(_ page: ComposerPage, subject: CGSize, canvas: CGSize) -> CGAffineTransform {
+        let fit = Renderer.fit(subject, in: CGSize(width: canvas.width * margin, height: canvas.height * margin))
+        let k = fit.width * page.scale / max(1, subject.width)
+        return CGAffineTransform(translationX: -subject.width / 2, y: -subject.height / 2)
+            .concatenating(CGAffineTransform(scaleX: k, y: k))
+            .concatenating(CGAffineTransform(rotationAngle: CGFloat(page.angle)))
+            .concatenating(CGAffineTransform(translationX: canvas.width / 2 + page.offset.width * canvas.width,
+                                             y: canvas.height / 2 + page.offset.height * canvas.width))
+    }
+
+    static func render(_ page: ComposerPage, size: CGSize, accent: UIColor, layer: Layer = .all) -> UIImage {
+        var background: UIImage?
+        var subject: UIImage?
+        if layer == .overVideo {
+            if let card = page.card {
+                subject = Cards.render(card, image: card.image, style: page.cardStyle, scale: 1, part: .overVideo)
+            }
+        } else {
+            background = Backdrops.render(page.backdrop, size: size, base: page.baseImage,
+                                          palette: Renderer.palette(page.basePreview),
+                                          solid: page.solid.ui, seed: page.seed, accent: accent)
+            subject = Subjects.render(page, preview: false, accent: accent, part: layer == .all ? .all : .behindVideo)
+        }
+
+        return UIGraphicsImageRenderer(size: size, format: Renderer.format(opaque: layer != .overVideo)).image { ctx in
             let cg = ctx.cgContext
-            background.draw(in: CGRect(origin: .zero, size: size))
+            background?.draw(in: CGRect(origin: .zero, size: size))
 
             if let subject = subject {
-                let fit = Renderer.fit(subject.size, in: CGSize(width: size.width * margin, height: size.height * margin))
-                let w = fit.width * page.scale, h = fit.height * page.scale
                 cg.saveGState()
-                cg.translateBy(x: size.width / 2 + page.offset.width * size.width, y: size.height / 2 + page.offset.height * size.width)
-                cg.rotate(by: CGFloat(page.angle))
-                cg.setShadow(offset: CGSize(width: 0, height: size.width * 0.016), blur: size.width * 0.04,
-                             color: UIColor(white: 0, alpha: 0.35).cgColor)
-                subject.draw(in: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
+                if layer != .overVideo {
+                    cg.setShadow(offset: CGSize(width: 0, height: size.width * 0.016), blur: size.width * 0.04,
+                                 color: UIColor(white: 0, alpha: 0.35).cgColor)
+                }
+                cg.concatenate(placement(page, subject: subject.size, canvas: size))
+                subject.draw(in: CGRect(origin: .zero, size: subject.size))
                 cg.restoreGState()
             }
+            guard layer != .behindVideo else { return }
 
             let unit = size.width / 1080
             for item in page.texts where !item.text.isEmpty {
@@ -910,9 +964,10 @@ enum Composite {
             }
 
             if !page.drawing.strokes.isEmpty, page.drawSize.width > 0 {
-                let ink = page.drawing.image(from: CGRect(origin: .zero, size: page.drawSize),
-                                             scale: size.width / page.drawSize.width)
-                ink.draw(in: CGRect(origin: .zero, size: size))
+                let k = size.width / page.drawSize.width
+                let ink = page.drawing.image(from: CGRect(origin: .zero, size: page.drawSize), scale: k)
+                // Same proportions as drawn, also after switching 4:5 and 1:1.
+                ink.draw(in: CGRect(x: 0, y: 0, width: size.width, height: page.drawSize.height * k))
             }
         }
     }
