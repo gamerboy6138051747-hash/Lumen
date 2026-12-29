@@ -51,11 +51,14 @@ struct ComposerView: View {
         }
     }
 
-    struct GestureStart {
+    /// Where a drag, pinch or twist began. Each keeps its own start, so lifting
+    /// one finger of a two-finger move doesn't make the picture jump.
+    struct GestureStarts {
+        var touch: CGPoint?
         var pos: CGPoint = .zero
         var offset: CGSize = .zero
-        var scale: CGFloat = 1
-        var angle: Double = 0
+        var scale: CGFloat?
+        var angle: Double?
     }
 
     let request: ComposerRequest
@@ -83,8 +86,12 @@ struct ComposerView: View {
     @State private var confirmClose = false
     @State private var ink: Ink = .pen
     @State private var inkColor: Color = .white
-    @State private var photoStart: GestureStart?
-    @State private var textStart: GestureStart?
+    @State private var photoStart = GestureStarts()
+    @State private var textStart = GestureStarts()
+    /// A video post as a still picture instead of a playing video.
+    @State private var still = false
+    @State private var saving = false
+    @State private var notice: String?
 
     init(request: ComposerRequest, onDone: @escaping (ComposerOutput) -> Void) {
         self.request = request
@@ -119,6 +126,8 @@ struct ComposerView: View {
                 if !editing {
                     trayArea
                     toolBar
+                        .disabled(!model.hasContent)
+                        .opacity(model.hasContent ? 1 : 0.4)
                 }
             }
             .padding(.horizontal, 12)
@@ -130,6 +139,14 @@ struct ComposerView: View {
                     Spacer()
                     textEditor
                 }
+            }
+        }
+        .overlay(alignment: .top) {
+            if let notice = notice {
+                NoticeView(text: notice)
+                    .environmentObject(settings)
+                    .padding(.top, 54)
+                    .transition(.opacity)
             }
         }
         .preferredColorScheme(.dark)
@@ -286,23 +303,66 @@ struct ComposerView: View {
         dismiss()
     }
 
-    private func finish() {
-        endEditing()
+    /// The story comes out as a video: the post has one and you kept it moving.
+    private var makesVideo: Bool {
+        model.mode == .story && page.card?.video != nil && !still
+    }
+
+    private func say(_ text: String) {
+        withAnimation(.easeOut(duration: 0.2)) { notice = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+            guard notice == text else { return }
+            withAnimation(.easeOut(duration: 0.2)) { notice = nil }
+        }
+    }
+
+    /// The finished pictures, or one finished video. Empty if that failed.
+    private func produce() async -> ComposerOutput {
         let pages = model.pages.filter { !$0.isEmpty }
-        guard !pages.isEmpty, !sending else { return }
-        sending = true
         let size = model.pixelSize
         let tint = accent
-        let mode = model.mode
-        let draft = model.draftID
-        DispatchQueue.global(qos: .userInitiated).async {
-            let images = pages.map { Composite.render($0, size: size, accent: tint) }
-            DispatchQueue.main.async {
-                sending = false
-                if let draft = draft { DraftStore.delete(draft) }
-                onDone(ComposerOutput(mode: mode, images: images))
-                dismiss()
+        if makesVideo, let first = pages.first {
+            let file = await Task.detached(priority: .userInitiated) {
+                await StoryVideo.make(first, size: size, accent: tint)
+            }.value
+            return ComposerOutput(mode: .story, images: [], video: file)
+        }
+        let images = await Task.detached(priority: .userInitiated) {
+            pages.map { Composite.render($0, size: size, accent: tint) }
+        }.value
+        return ComposerOutput(mode: model.mode, images: images)
+    }
+
+    private func finish() {
+        endEditing()
+        guard model.hasContent, !sending, !saving else { return }
+        sending = true
+        Task { @MainActor in
+            let output = await produce()
+            sending = false
+            guard output.video != nil || !output.images.isEmpty else {
+                say("Couldn\u{2019}t make the video. Try Still instead")
+                return
             }
+            if let draft = model.draftID { DraftStore.delete(draft) }
+            onDone(output)
+            dismiss()
+        }
+    }
+
+    /// Keeps the finished story or post in Photos, to use anywhere.
+    private func saveToPhotos() {
+        endEditing()
+        guard model.hasContent, !sending, !saving else { return }
+        saving = true
+        Task { @MainActor in
+            let output = await produce()
+            var items: [PhotoSaver.Item] = output.images.map { .image($0) }
+            if let file = output.video { items = [.video(file)] }
+            let problem = items.isEmpty ? "Couldn\u{2019}t make the video" : await PhotoSaver.save(items)
+            if let file = output.video { try? FileManager.default.removeItem(at: file) }
+            saving = false
+            say(problem ?? "Saved to Photos")
         }
     }
 
@@ -401,8 +461,14 @@ struct ComposerView: View {
     private func inkLayer(size: CGSize) -> some View {
         let drawSize = page.drawSize == .zero ? size : page.drawSize
         let factor = size.width / max(1, drawSize.width)
-        InkCanvas(drawing: Binding(get: { page.drawing }, set: { model.page.drawing = $0 }),
-                  tool: pkTool, active: tool == .draw)
+        InkCanvas(drawing: Binding(get: { page.drawing }, set: { drawing in
+            var p = page
+            p.drawing = drawing
+            if p.drawSize == .zero { p.drawSize = size }
+            model.page = p
+        }), tool: pkTool, active: tool == .draw)
+            // Each picture of a post keeps its own drawing.
+            .id(page.id)
             .frame(width: drawSize.width, height: drawSize.height)
             .scaleEffect(factor, anchor: .topLeading)
             .frame(width: size.width, height: size.height, alignment: .topLeading)
@@ -423,57 +489,63 @@ struct ComposerView: View {
         let drag = DragGesture(minimumDistance: 2)
             .onChanged { value in
                 guard tool != .draw, !editing else { return }
-                let s = photoStart ?? GestureStart(offset: page.offset, scale: page.scale, angle: page.angle)
-                photoStart = s
-                model.page.offset = CGSize(width: s.offset.width + value.translation.width / size.width,
-                                           height: s.offset.height + value.translation.height / size.width)
+                if photoStart.touch != value.startLocation {
+                    photoStart.touch = value.startLocation
+                    photoStart.offset = page.offset
+                }
+                let from = photoStart.offset
+                model.page.offset = CGSize(width: from.width + value.translation.width / size.width,
+                                           height: from.height + value.translation.height / size.width)
             }
-            .onEnded { _ in photoStart = nil }
+            .onEnded { _ in photoStart.touch = nil }
         let pinch = MagnificationGesture()
             .onChanged { value in
                 guard tool != .draw, !editing else { return }
-                let s = photoStart ?? GestureStart(offset: page.offset, scale: page.scale, angle: page.angle)
-                photoStart = s
-                model.page.scale = min(max(s.scale * value, 0.2), 6)
+                let from = photoStart.scale ?? page.scale
+                photoStart.scale = from
+                model.page.scale = min(max(from * value, 0.2), 6)
             }
-            .onEnded { _ in photoStart = nil }
+            .onEnded { _ in photoStart.scale = nil }
         let twist = RotationGesture()
             .onChanged { value in
                 guard tool != .draw, !editing else { return }
-                let s = photoStart ?? GestureStart(offset: page.offset, scale: page.scale, angle: page.angle)
-                photoStart = s
-                model.page.angle = s.angle + value.radians
+                let from = photoStart.angle ?? page.angle
+                photoStart.angle = from
+                model.page.angle = from + value.radians
             }
-            .onEnded { _ in photoStart = nil }
+            .onEnded { _ in photoStart.angle = nil }
         return SimultaneousGesture(drag, SimultaneousGesture(pinch, twist))
     }
 
     private func textGesture(_ item: TextItem, canvas: CGSize) -> some Gesture {
-        let drag = DragGesture(minimumDistance: 1)
+        let drag = DragGesture(minimumDistance: 1, coordinateSpace: .global)
             .onChanged { value in
-                let s = textStart ?? GestureStart(pos: item.pos, scale: item.scale, angle: item.angle)
-                textStart = s
+                if textStart.touch != value.startLocation {
+                    textStart.touch = value.startLocation
+                    textStart.pos = item.pos
+                }
+                let from = textStart.pos
                 selected = item.id
                 updateText(item.id) {
-                    $0.pos = CGPoint(x: min(max(s.pos.x + value.translation.width / canvas.width, 0.02), 0.98),
-                                     y: min(max(s.pos.y + value.translation.height / canvas.height, 0.02), 0.98))
+                    $0.pos = CGPoint(x: min(max(from.x + value.translation.width / canvas.width, 0.02), 0.98),
+                                     y: min(max(from.y + value.translation.height / canvas.height, 0.02), 0.98))
                 }
             }
-            .onEnded { _ in textStart = nil }
+            .onEnded { _ in textStart.touch = nil }
         let pinch = MagnificationGesture()
             .onChanged { value in
-                let s = textStart ?? GestureStart(pos: item.pos, scale: item.scale, angle: item.angle)
-                textStart = s
-                updateText(item.id) { $0.scale = min(max(s.scale * value, 0.25), 5) }
+                let from = textStart.scale ?? item.scale
+                textStart.scale = from
+                updateText(item.id) { $0.scale = min(max(from * value, 0.25), 5) }
             }
-            .onEnded { _ in textStart = nil }
+            .onEnded { _ in textStart.scale = nil }
         let twist = RotationGesture()
             .onChanged { value in
-                let s = textStart ?? GestureStart(pos: item.pos, scale: item.scale, angle: item.angle)
-                textStart = s
-                updateText(item.id) { $0.angle = s.angle + value.radians }
+                let from = textStart.angle ?? item.angle
+                textStart.angle = from
+                updateText(item.id) { $0.angle = from + value.radians }
             }
-            .onEnded { _ in textStart = nil }
+            .onEnded { _ in textStart.angle = nil }
         return SimultaneousGesture(drag, SimultaneousGesture(pinch, twist))
     }
 
@@ -540,6 +612,10 @@ struct ComposerView: View {
                 .padding(.horizontal, 10)
                 .frame(height: 32)
                 .background(Capsule().fill(Color.white.opacity(0.12)))
+            }
+            if model.mode == .story && page.card?.video != nil {
+                chip("Video", on: !still, icon: "play.fill") { still = false }
+                chip("Still", on: still, icon: "photo") { still = true }
             }
             Spacer(minLength: 0)
             if tool == .draw {
@@ -651,6 +727,21 @@ struct ComposerView: View {
                     }
                 }
             }
+            Button(action: saveToPhotos) {
+                ZStack {
+                    if saving {
+                        ProgressView().tint(Color.white)
+                    } else {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(Color.white)
+                    }
+                }
+                .frame(width: 42, height: 42)
+                .background(Circle().fill(Color.white.opacity(0.1)))
+            }
+            .disabled(sending || saving)
+            .accessibilityLabel("Save to Photos")
             Button(action: finish) {
                 HStack(spacing: 6) {
                     if sending { ProgressView().tint(Color.black) }
@@ -662,8 +753,7 @@ struct ComposerView: View {
                 .frame(height: 42)
                 .background(Capsule().fill(settings.accent.lightColor))
             }
-            .disabled(sending || !model.hasContent)
-            .opacity(model.hasContent ? 1 : 0.4)
+            .disabled(sending || saving)
         }
     }
 
@@ -1163,8 +1253,10 @@ struct PhotoPicker: UIViewControllerRepresentable {
                 guard provider.canLoadObject(ofClass: UIImage.self) else { continue }
                 group.enter()
                 provider.loadObject(ofClass: UIImage.self) { object, _ in
+                    // Shrink here, off the main thread, so ten big photos don't freeze the app.
+                    let ready = (object as? UIImage).map { Renderer.prepared($0, longSide: 2160) }
                     lock.lock()
-                    images[i] = object as? UIImage
+                    images[i] = ready
                     lock.unlock()
                     group.leave()
                 }
