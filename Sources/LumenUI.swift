@@ -85,6 +85,8 @@ final class LumenSettings: ObservableObject {
     @Published var focus: Bool { didSet { store.set(focus, forKey: "lumen.focus") } }
     @Published var cardFeed: Bool { didSet { store.set(cardFeed, forKey: "lumen.cards") } }
     @Published var blockTracking: Bool { didSet { store.set(blockTracking, forKey: "lumen.block") } }
+    /// The menu bar is put away; a thin line at the bottom brings it back.
+    @Published var barOff: Bool { didSet { store.set(barOff, forKey: "lumen.barOff") } }
     @Published var dmAlerts: Bool { didSet { store.set(dmAlerts, forKey: "lumen.dmAlerts") } }
 
     private init() {
@@ -92,6 +94,7 @@ final class LumenSettings: ObservableObject {
         theme = LumenTheme(rawValue: d.string(forKey: "lumen.theme") ?? "") ?? .lumen
         accent = Accent(rawValue: d.string(forKey: "lumen.accent") ?? "") ?? .violet
         focus = d.bool(forKey: "lumen.focus")
+        barOff = d.bool(forKey: "lumen.barOff")
         cardFeed = d.object(forKey: "lumen.cards") as? Bool ?? true
         blockTracking = d.object(forKey: "lumen.block") as? Bool ?? true
         dmAlerts = d.object(forKey: "lumen.dmAlerts") as? Bool ?? true
@@ -229,6 +232,38 @@ struct StoryShortcut: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// What's left of the menu bar while it's put away. Tap or swipe up to bring
+/// it back, long-press for settings.
+struct BarHandle: View {
+    @EnvironmentObject var page: PageModel
+    @EnvironmentObject var settings: LumenSettings
+
+    var body: some View {
+        (settings.theme.isOverride ? AnyShape(Rectangle()) : AnyShape(Capsule()))
+            .fill(settings.theme.isOverride ? settings.accent.lightColor.opacity(0.7) : Color.white.opacity(0.5))
+            .frame(width: 44, height: settings.theme.isOverride ? 2.5 : 4)
+            .shadow(color: Color.black.opacity(0.6), radius: 3)
+            .frame(width: 150, height: 28)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: show)
+            .onLongPressGesture(minimumDuration: 0.4) {
+                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                page.showSettings = true
+            }
+            .simultaneousGesture(DragGesture(minimumDistance: 10).onEnded { drag in
+                if drag.translation.height < -12 { show() }
+            })
+            .accessibilityLabel("Show menu bar")
+            .accessibilityAddTraits(.isButton)
+    }
+
+    private func show() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        page.barHidden = false
+        settings.barOff = false
     }
 }
 
@@ -448,6 +483,12 @@ struct SettingsSheet: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
+                }
+
+                Section {
+                    Toggle("Hide menu bar", isOn: $settings.barOff)
+                } footer: {
+                    Text("Or swipe the bar down. Tap the line at the bottom to bring it back; swiping sideways still switches tabs.")
                 }
 
                 Section {
@@ -861,7 +902,9 @@ enum LumenNet {
     }
 
     static func fetch(_ url: URL, completion: @escaping (Data?) -> Void) {
-        session.dataTask(with: request(url)) { data, _, _ in completion(data) }.resume()
+        session.dataTask(with: request(url)) { data, response, _ in
+            completion(ok(response) ? data : nil)
+        }.resume()
     }
 
     static func data(_ url: URL) async -> Data? {
@@ -870,56 +913,37 @@ enum LumenNet {
         }
     }
 
-    /// The file only exists while the completion runs.
-    static func download(_ url: URL, completion: @escaping (URL?) -> Void) {
-        session.downloadTask(with: request(url)) { tmp, _, _ in completion(tmp) }.resume()
+    /// An error page is not a download.
+    private static func ok(_ response: URLResponse?) -> Bool {
+        guard let http = response as? HTTPURLResponse else { return true }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    /// Downloads to a temporary file. Whoever asks for it deletes it.
+    static func file(_ url: URL, ext: String) async -> URL? {
+        await withCheckedContinuation { continuation in
+            session.downloadTask(with: request(url)) { tmp, response, _ in
+                guard let tmp = tmp, ok(response) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
+                do {
+                    try FileManager.default.moveItem(at: tmp, to: file)
+                    continuation.resume(returning: file)
+                } catch {
+                    continuation.resume(returning: nil)
+                }
+            }.resume()
+        }
     }
 }
 
-// MARK: - Instant launch
-
-/// A picture of your home feed from last time, shown the moment Lumen opens
-/// while the live page loads behind it.
+/// Where older versions kept a picture of the feed (now only cleaned up).
 enum LaunchSnapshot {
     static var url: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("lumen-launch.jpg")
-    }
-
-    static func load() -> UIImage? {
-        UIImage(contentsOfFile: url.path)
-    }
-
-    static func save(_ image: UIImage) {
-        guard let data = image.jpegData(compressionQuality: 0.72) else { return }
-        try? data.write(to: url, options: .atomic)
-    }
-}
-
-struct LaunchSnapshotView: View {
-    let image: UIImage
-    @EnvironmentObject var settings: LumenSettings
-    @State private var running = false
-
-    var body: some View {
-        ZStack(alignment: .top) {
-            settings.theme.background.ignoresSafeArea()
-            Image(uiImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-            // A thin line while the live page catches up.
-            GeometryReader { geo in
-                Rectangle()
-                    .fill(settings.accent.color)
-                    .frame(width: geo.size.width * (running ? 0.9 : 0.12), height: 2)
-                    .shadow(color: settings.accent.color.opacity(0.8), radius: 6)
-                    .animation(.easeOut(duration: 3), value: running)
-            }
-            .frame(height: 2)
-        }
-        .onAppear { running = true }
     }
 }
 
